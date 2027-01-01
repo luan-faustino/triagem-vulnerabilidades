@@ -1,0 +1,129 @@
+# Triagem de vulnerabilidades
+
+Lê vulnerabilidades do Trivy (imagens de contêiner), do OpenVAS (relatório XML) ou do Microsoft Defender (Microsoft Graph), agrupa por correção, classifica em P0, P1 ou P2 e gera um JSON pronto para virar chamado.
+
+> **Estado atual:** o leitor do Trivy já rodou com varreduras reais. O do OpenVAS foi testado só com relatórios fictícios. As consultas KQL do Defender e o conector do OpenCTI ainda **não** foram validados em um ambiente real: rode `triagem check` antes de confiar no resultado.
+
+## Testar sem tenant
+
+Requer [uv](https://docs.astral.sh/uv/).
+
+```
+uv run triagem demo
+```
+
+O resultado fica em `saida/chamados-demo.json`. Máquinas, produtos e CVEs da demonstração são inventados.
+
+## Como a prioridade é decidida
+
+A conta é feita por CVE e máquina. Depois, cada correção recebe a prioridade mais alta do grupo e lista as máquinas com a prioridade de cada uma.
+
+| Prioridade | Quando | Prazo |
+|---|---|---|
+| P0 | Está no KEV e tem EPSS de 10% ou mais, ou a máquina está exposta à internet, tem caminho até um ativo crítico ou a falha é usada em ransomware | 3 dias |
+| P1 | Está no KEV sem as condições acima, ou tem EPSS de 10% ou mais, ou tem exploit público em máquina exposta ou com caminho até ativo crítico | 14 dias |
+| P2 | Demais críticas | 30 dias |
+
+São valores iniciais, não um padrão oficial. Para mudar, copie `config.example.yaml` para `config.yaml`. As regras completas estão em `src/triagem/config.yaml`.
+
+Se uma fonte falhar, o sinal fica como desconhecido e o chamado sai com `dados_incompletos: true`. Falha de consulta não conta como risco baixo.
+
+## Usar com o OpenVAS
+
+1. No painel, abra o relatório da varredura e exporte em **XML**.
+2. Em `config.yaml`, informe quais máquinas são expostas à internet ou críticas. O OpenVAS não tem esse dado, e sem ele os chamados saem como incompletos.
+3. Rode `uv run triagem openvas relatorio.xml`. O resultado fica em `saida/chamados-openvas.json`.
+
+Varra somente máquinas suas ou com autorização por escrito.
+
+- Resultados sem CVE e com confiança (QoD) abaixo de 70% ficam fora, e a ferramenta avisa quantos foram.
+- O OpenVAS dá uma nota por teste. Quando um teste cobre vários CVEs, todos recebem essa nota.
+- Um chamado só vira `resolvido` se as máquinas dele foram varridas de novo até o fim.
+
+## Usar com o Trivy
+
+Monte uma pasta com um relatório por imagem e a lista de contêineres:
+
+```
+varredura/
+  containers.txt    sha256:<id da imagem> <nome da imagem> /<contêiner>
+  json/<16 primeiros caracteres do id>.json
+```
+
+`docker inspect --format '{{.Image}} {{.Config.Image}} {{.Name}}'` gera cada linha de `containers.txt`, e `trivy image --scanners vuln --format json` gera os relatórios. Depois rode `uv run triagem trivy varredura`.
+
+- Sai um chamado por imagem, porque a correção é atualizar a imagem. Cada CVE lista os pacotes afetados.
+- Haver pacote corrigido não garante que o fabricante já publicou uma imagem com ele.
+- Achados em cabeçalhos do kernel são ignorados, porque o contêiner usa o kernel do servidor.
+
+## Usar com o Defender
+
+Precisa de Defender Vulnerability Management e máquinas registradas. Exposição e caminhos também dependem do Microsoft Security Exposure Management; sem ele, a triagem segue e avisa.
+
+1. Registre um aplicativo no Microsoft Entra com a permissão de aplicativo `ThreatHunting.Read.All` e consentimento do administrador.
+2. Defina as variáveis de ambiente:
+
+   | Variável | Uso |
+   |---|---|
+   | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` | Identificação do aplicativo |
+   | `AZURE_CLIENT_CERTIFICATE_PATH` | Certificado (recomendado) |
+   | `AZURE_CLIENT_SECRET` | Alternativa ao certificado |
+   | `OPENCTI_URL`, `OPENCTI_TOKEN` | Só se ligar o OpenCTI |
+
+3. Rode `uv run triagem check` para conferir acesso, licença e nomes dos campos.
+4. Rode `uv run triagem run`.
+
+## O arquivo de chamados
+
+O formato está em `schema/chamados.schema.json`. Cada chamado tem uma `chave` fixa por correção, que evita duplicar quando a triagem roda de novo. Guarde o arquivo entre as execuções: ele é o histórico.
+
+| `acao` | Quando | Situação |
+|---|---|---|
+| `criar` | Apareceu agora | `novo` |
+| `atualizar` | Mudou a prioridade, a correção, os CVEs ou as máquinas | `alterado` |
+| `encerrar` | Não aparece mais e a coleta foi completa | `resolvido` |
+| `revisar` | Ainda existe, mas saiu das regras | `despriorizado` |
+| `nenhuma` | Igual à última vez, ou faltaram dados para decidir | `sem_mudanca`, `nao_confirmado` |
+
+Cada chamado também traz `titulo`, `descricao` completa, `passos`, `como_validar`, `etiquetas`, `prazo` e `origens`.
+
+## Levar para a ferramenta de chamados
+
+```
+uv run triagem exportar saida/chamados-trivy.json --modelo glpi --todos
+uv run triagem exportar saida/chamados-trivy.json --modelo jira --var projeto=SEC
+uv run triagem exportar saida/chamados-trivy.json --modelo servicenow
+```
+
+- O arquivo sai com o corpo pronto para a API. **Nada é enviado.**
+- Use `--todos` na primeira carga. Depois, exporte a cada triagem, sem essa opção, para levar só o que mudou.
+- Antes de criar, procure o chamado como indica `buscar_antes`. Se ele já existir, atualize em vez de criar.
+- `encerrar` e `revisar` levam só um comentário, porque o fluxo de encerramento muda em cada empresa.
+- Para ajustar campos ou usar outra ferramenta, copie um arquivo de `src/triagem/modelos/` e passe o caminho em `--modelo`.
+
+| Modelo | O que foi verificado |
+|---|---|
+| GLPI | Testado pela API em instalações limpas do 12.0.3 e do 10.0.28, com os dados fictícios: cria, encontra pela chave e atualiza sem duplicar. A aparência na tela não foi conferida. |
+| Jira | Campos conferidos na especificação oficial. **Não testado em um Jira real.** |
+| ServiceNow | Campos conferidos só em fontes da comunidade. **Não testado em uma instância real.** |
+
+No GLPI, a API antiga (`apirest.php`) vem desligada. Ative em Configurar > Geral > API.
+
+A ferramenta só gera o arquivo. Ela não abre chamados nem altera nada no Defender.
+
+**O JSON real mostra onde seu ambiente é vulnerável.** Trate como confidencial. A pasta `saida/` está no `.gitignore`.
+
+## Limitações
+
+- O "caminho até ativo crítico" é uma aproximação feita no grafo de exposição, não a lista de attack paths do portal.
+- Máquina que saiu do Defender deixa de aparecer na coleta e pode fazer um chamado constar como `resolvido`.
+
+## Fontes
+
+[KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) · [EPSS](https://www.first.org/epss/) · [SSVC da CISA](https://github.com/cisagov/vulnrichment) · [runHuntingQuery](https://learn.microsoft.com/en-us/graph/api/security-security-runhuntingquery)
+
+## Desenvolvimento
+
+```
+uv run pytest
+```

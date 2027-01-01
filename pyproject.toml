@@ -1,0 +1,20 @@
+[project]
+name = "triagem-vulnerabilidades"
+version = "0.1.0"
+description = "Agrupa vulnerabilidades do OpenVAS ou do Microsoft Defender por correção, prioriza em P0/P1/P2 e gera JSON para chamados."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["azure-identity>=1.17", "httpx>=0.27", "pyyaml>=6"]
+
+[project.scripts]
+triagem = "triagem.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "jsonschema>=4"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/triagem"]

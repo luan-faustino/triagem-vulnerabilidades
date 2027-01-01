@@ -1,0 +1,450 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Chamados de vulnerabilidade",
+  "type": "object",
+  "required": [
+    "formato",
+    "gerado_em",
+    "coleta_completa",
+    "fontes",
+    "avisos",
+    "resumo",
+    "avaliacao_pendente",
+    "chamados"
+  ],
+  "properties": {
+    "formato": {
+      "const": "2.0"
+    },
+    "gerado_em": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "coleta_completa": {
+      "type": "boolean"
+    },
+    "fontes": {
+      "type": "object",
+      "required": [
+        "exposicao",
+        "caminhos",
+        "kev",
+        "epss",
+        "ssvc",
+        "opencti"
+      ],
+      "properties": {
+        "trivy": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "defender": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "openvas": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "exposicao": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "caminhos": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "kev": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "epss": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "ssvc": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        },
+        "opencti": {
+          "enum": [
+            "ok",
+            "parcial",
+            "cache_antigo",
+            "indisponivel",
+            "desligada"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "defender"
+          ]
+        },
+        {
+          "required": [
+            "openvas"
+          ]
+        },
+        {
+          "required": [
+            "trivy"
+          ]
+        }
+      ]
+    },
+    "avisos": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resumo": {
+      "type": "object",
+      "required": [
+        "achados",
+        "chamados",
+        "P0",
+        "P1",
+        "P2"
+      ],
+      "properties": {
+        "achados": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chamados": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "P0": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "P1": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "P2": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "avaliacao_pendente": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "chamados": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "chave",
+          "situacao",
+          "prioridade",
+          "titulo",
+          "descricao",
+          "equipe",
+          "detectado_em",
+          "prioridade_desde",
+          "prazo",
+          "motivos",
+          "correcao",
+          "produto",
+          "cves",
+          "maquinas",
+          "dados_incompletos",
+          "sinais_indisponiveis",
+          "acao",
+          "origens",
+          "passos",
+          "como_validar",
+          "etiquetas"
+        ],
+        "properties": {
+          "chave": {
+            "type": "string",
+            "pattern": "^vuln-[0-9a-f]{16}$"
+          },
+          "situacao": {
+            "enum": [
+              "novo",
+              "alterado",
+              "sem_mudanca",
+              "resolvido",
+              "despriorizado",
+              "nao_confirmado"
+            ]
+          },
+          "prioridade": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ]
+          },
+          "titulo": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "descricao": {
+            "type": "string"
+          },
+          "equipe": {
+            "type": "string"
+          },
+          "detectado_em": {
+            "type": "string",
+            "format": "date"
+          },
+          "prioridade_desde": {
+            "type": "string",
+            "format": "date"
+          },
+          "prazo": {
+            "type": "string",
+            "format": "date"
+          },
+          "motivos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "correcao": {
+            "type": "object",
+            "required": [
+              "disponivel",
+              "nome",
+              "id"
+            ],
+            "properties": {
+              "disponivel": {
+                "type": "boolean"
+              },
+              "nome": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "produto": {
+            "type": "string"
+          },
+          "cves": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "prioridade",
+                "severidade",
+                "cvss",
+                "kev",
+                "epss",
+                "ssvc",
+                "opencti"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "prioridade": {
+                  "enum": [
+                    "P0",
+                    "P1",
+                    "P2"
+                  ]
+                },
+                "severidade": {
+                  "type": "string"
+                },
+                "cvss": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "kev": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "epss": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "ssvc": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "opencti": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "pacotes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "maquinas": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "nome",
+                "versoes",
+                "prioridade",
+                "exposta",
+                "caminho_critico"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "nome": {
+                  "type": "string"
+                },
+                "versoes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "prioridade": {
+                  "enum": [
+                    "P0",
+                    "P1",
+                    "P2"
+                  ]
+                },
+                "exposta": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "caminho_critico": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "dados_incompletos": {
+            "type": "boolean"
+          },
+          "sinais_indisponiveis": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "acao": {
+            "enum": [
+              "criar",
+              "atualizar",
+              "encerrar",
+              "revisar",
+              "nenhuma"
+            ]
+          },
+          "origens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "passos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "como_validar": {
+            "type": "string"
+          },
+          "etiquetas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

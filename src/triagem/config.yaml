@@ -1,0 +1,38 @@
+# Valores padrão. Para mudar, copie config.example.yaml para config.yaml.
+prioridades:
+  epss_minimo: 0.10
+  prazos_dias: {P0: 3, P1: 14, P2: 30}
+  # A primeira regra que combinar define a prioridade.
+  # todos: precisa ter todos os sinais. algum: precisa ter pelo menos um.
+  regras:
+    - {prioridade: P0, todos: [kev], algum: [epss_alto, exposto, caminho_critico, ransomware]}
+    - {prioridade: P1, todos: [kev]}
+    - {prioridade: P1, todos: [epss_alto]}
+    - {prioridade: P1, todos: [exploit_publico], algum: [exposto, caminho_critico]}
+    - {prioridade: P2, todos: [severidade_critica]}
+
+coleta:
+  lotes: 4            # divisão inicial das máquinas; aumenta sozinha se um lote encher
+  criticidade_maxima: 1   # criticalityLevel do ativo de destino; confirme no "check"
+  relacoes: ["Can Authenticate As", "CanRemoteInteractiveLogonTo"]
+
+openvas:
+  qod_minimo: 70      # confiança mínima da detecção, em %
+  expostas: null      # IPs ou nomes expostos à internet; [] = nenhuma, null = não sei
+  criticas: null      # máquinas críticas ou com acesso direto a uma
+
+trivy:
+  expostas: null      # contêineres expostos à internet; [] = nenhum, null = não sei
+  criticas: null
+
+fontes:
+  kev: true
+  epss: true
+  ssvc: true
+  opencti: false
+  ssvc_limite: 300
+  cache_horas: 12
+
+equipes:
+  padrao: "Infraestrutura"
+  por_produto: {}     # exemplo: {chrome: "Estações", openssl: "Servidores"}

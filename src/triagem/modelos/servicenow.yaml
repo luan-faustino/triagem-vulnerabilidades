@@ -1,0 +1,19 @@
+# ServiceNow, Table API. Campos conferidos em fontes da comunidade, não na referência oficial:
+# confirme no dicionário (sys_dictionary) da sua instância.
+criar: {metodo: POST, caminho: /api/now/table/incident}
+buscar: "correlation_id={chave}"
+descricao: texto
+limites: {short_description: 160}
+# 1 = alta, 3 = baixa. A prioridade final sai da matriz impacto x urgência da instância.
+prioridades:
+  P0: {urgencia: "1", impacto: "1"}
+  P1: {urgencia: "1", impacto: "2"}
+  P2: {urgencia: "2", impacto: "2"}
+campos:
+  short_description: "{titulo}"
+  description: "{descricao}"
+  urgency: "{urgencia}"
+  impact: "{impacto}"
+  due_date: "{prazo} 23:59:59"
+  correlation_id: "{chave}"
+  # assignment_group: "{equipe}"   # só se o nome for igual ao grupo cadastrado

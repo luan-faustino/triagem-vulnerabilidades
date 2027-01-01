@@ -1,0 +1,15 @@
+# Configuração, credenciais e dados reais nunca vão para o repositório
+/config.yaml
+.env*
+*.pem
+*.pfx
+*.key
+*.cer
+*.crt
+saida/
+.cache/
+
+.venv/
+__pycache__/
+.pytest_cache/
+dist/

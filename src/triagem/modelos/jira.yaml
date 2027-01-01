@@ -1,0 +1,19 @@
+# Jira Cloud, API v3. Campos conferidos na especificação oficial de POST /rest/api/3/issue.
+criar: {metodo: POST, caminho: /rest/api/3/issue}
+buscar: 'JQL: project = "{projeto}" AND labels = "{chave}"'
+envelope: fields
+descricao: adf
+limites: {summary: 255}
+variaveis: {projeto: null, tipo: Task}   # informe com --var projeto=SEC
+prioridades:                             # os nomes mudam conforme o seu Jira
+  P0: {nivel: Highest}
+  P1: {nivel: High}
+  P2: {nivel: Medium}
+campos:
+  project: {key: "{projeto}"}
+  issuetype: {name: "{tipo}"}
+  summary: "{titulo}"
+  description: "{descricao}"
+  priority: {name: "{nivel}"}
+  duedate: "{prazo}"
+  labels: ["{chave}", "{etiquetas}"]

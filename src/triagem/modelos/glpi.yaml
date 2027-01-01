@@ -1,0 +1,21 @@
+# GLPI, API REST (apirest.php). Testado no GLPI 12.0.3 e no 10.0.28, em instalações limpas.
+criar: {metodo: POST, caminho: /apirest.php/Ticket/}
+# A chave fica no fim da descrição, porque o campo externalid só existe a partir do GLPI 11.
+buscar: "Chamado cujo texto contenha {chave}"
+envelope: input
+descricao: html
+limites: {name: 255}
+# Escala do GLPI: 5 = muito alta, 1 = muito baixa. A prioridade final sai da matriz urgência x impacto.
+prioridades:
+  P0: {urgencia: 5, impacto: 5}
+  P1: {urgencia: 4, impacto: 4}
+  P2: {urgencia: 3, impacto: 3}
+campos:
+  name: "{titulo}"
+  content: "{descricao}"
+  type: 1                          # 1 = incidente, 2 = requisição
+  urgency: "{urgencia}"
+  impact: "{impacto}"
+  time_to_resolve: "{prazo} 23:59:59"
+  # externalid: "{chave}"          # GLPI 11 ou mais novo
+  # itilcategories_id: 12          # categoria do seu GLPI

@@ -1,0 +1,16 @@
+// Aproximação: máquinas que alcançam um ativo crítico em até 3 relações.
+// Não é a lista de attack paths do portal do Defender.
+let Nos = ExposureGraphNodes
+| extend Criticidade = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel)
+| project NodeId, NodeName, Categories, EntityIds, Criticidade;
+ExposureGraphEdges
+| where EdgeLabel in~ ({{RELACOES}})
+| make-graph SourceNodeId --> TargetNodeId with Nos on NodeId
+| graph-match (Origem)-[passos*1..3]->(Destino)
+    where set_has_element(Origem.Categories, "device")
+      and isnotnull(Destino.Criticidade) and Destino.Criticidade <= {{CRITICIDADE}}
+      and Origem.NodeId != Destino.NodeId
+    project Ids = Origem.EntityIds, Alvo = Destino.NodeName
+| mv-expand Entidade = Ids
+| where tostring(Entidade.type) == "DeviceInventoryId"
+| summarize Alvos = make_set(Alvo, 5) by DeviceId = tostring(Entidade.id)

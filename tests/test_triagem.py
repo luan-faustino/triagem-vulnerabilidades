@@ -1,0 +1,469 @@
+import json
+from datetime import datetime, timezone
+from importlib.resources import files
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import jsonschema
+import pytest
+
+from triagem import cli, graph as g, openvas, tickets, trivy
+from triagem.enrich import Cache, Resultado, epss, kev, opencti, ssvc
+from triagem.exportar import carregar_modelo, exportar
+from triagem.pipeline import executar
+from triagem.priority import classificar, validar_regras
+
+CFG = cli.carregar_config("nao-existe.yaml")
+REGRAS = CFG["prioridades"]["regras"]
+AGORA = datetime(2027, 1, 4, 9, tzinfo=timezone.utc)
+SCHEMA = json.loads((Path(__file__).parents[1] / "schema/chamados.schema.json").read_text(encoding="utf-8"))
+NADA = dict(kev=False, ransomware=False, epss_alto=False, exposto=False, caminho_critico=False,
+            exploit_publico=False, severidade_critica=False)
+
+
+def linha(cve="CVE-2099-1", maquina="m1", sev="Critical", correcao="FIX-1", exploit=False, produto="app"):
+    return {"DeviceId": maquina, "DeviceName": maquina.upper(), "SoftwareVendor": "x", "SoftwareName": produto,
+            "SoftwareVersion": "1", "CveId": cve, "VulnerabilitySeverityLevel": sev, "CvssScore": "9.8",
+            "RecommendedSecurityUpdate": correcao, "RecommendedSecurityUpdateId": correcao, "IsExploitAvailable": exploit}
+
+
+def rodar(linhas, anteriores=(), avisos=(), agora=AGORA, exposto=(), ativos=None, **fontes):
+    padrao = {"kev": Resultado(), "epss": Resultado({l["CveId"]: 0.01 for l in linhas}), "ssvc": Resultado(),
+              "opencti": Resultado(situacao="desligada"), **fontes}
+    ativos = ativos or {"exposto": {l["DeviceId"]: l["DeviceId"] in exposto for l in linhas}, "caminhos": {}}
+    r = executar(linhas, list(avisos), ativos, [], lambda f, c: padrao[f], CFG, list(anteriores), agora)
+    jsonschema.validate(r, SCHEMA)
+    return r
+
+
+@pytest.mark.parametrize("sinais, esperado", [
+    (dict(kev=True, exposto=True), "P0"),
+    (dict(kev=True, caminho_critico=True), "P0"),
+    (dict(kev=True, ransomware=True), "P0"),
+    (dict(kev=True, epss_alto=True), "P0"),
+    (dict(kev=True), "P1"),
+    (dict(epss_alto=True), "P1"),
+    (dict(exploit_publico=True, exposto=True), "P1"),
+    (dict(exploit_publico=True), None),
+    (dict(exposto=True), None),
+    (dict(severidade_critica=True), "P2"),
+    ({}, None),
+])
+def test_regras(sinais, esperado):
+    assert classificar({**NADA, **sinais}, REGRAS)[0] == esperado
+
+
+def test_sinal_desconhecido_nao_vira_falso():
+    prioridade, _, faltando = classificar({**NADA, "kev": True, "exposto": None}, REGRAS)
+    assert (prioridade, faltando) == ("P1", ["exposto"])
+    # Se outro sinal já decide a prioridade máxima, nada ficou faltando.
+    assert classificar({**NADA, "kev": True, "exposto": None, "ransomware": True}, REGRAS)[2] == []
+
+
+def test_regra_invalida():
+    with pytest.raises(ValueError, match="kevv"):
+        validar_regras([{"prioridade": "P0", "todos": ["kevv"]}])
+
+
+@pytest.mark.parametrize("nota, esperado", [(0.10, "P1"), (0.0999, "P2")])
+def test_limite_do_epss(nota, esperado):
+    assert rodar([linha()], epss=Resultado({"CVE-2099-1": nota}))["chamados"][0]["prioridade"] == esperado
+
+
+def test_kev_fora_do_ar_marca_incompleto_e_nao_descarta_em_silencio():
+    r = rodar([linha(), linha("CVE-2099-2", sev="High")], kev=Resultado(situacao="indisponivel", aviso="x"))
+    assert r["chamados"][0]["dados_incompletos"] and "kev" in r["chamados"][0]["sinais_indisponiveis"]
+    assert r["avaliacao_pendente"] == ["CVE-2099-2"]
+
+
+def test_maquina_fora_do_grafo_e_desconhecida():
+    r = rodar([linha()], ativos={"exposto": {}, "caminhos": {}}, kev=Resultado({"CVE-2099-1": {"ransomware": False}}))
+    assert r["chamados"][0]["prioridade"] == "P1"
+    assert r["chamados"][0]["sinais_indisponiveis"] == ["exposto"]
+
+
+def test_agrupa_por_correcao_com_prioridade_por_maquina():
+    r = rodar([linha(maquina="m1"), linha(maquina="m2"), linha("CVE-2099-2", "m2"), linha(correcao="FIX-2")],
+              exposto=["m1"], kev=Resultado({"CVE-2099-1": {"ransomware": False}}))
+    c = next(c for c in r["chamados"] if len(c["maquinas"]) == 2)
+    assert len(r["chamados"]) == 2 and len(c["cves"]) == 2 and c["prioridade"] == "P0"
+    assert {m["id"]: m["prioridade"] for m in c["maquinas"]} == {"m1": "P0", "m2": "P1"}
+
+
+def test_sem_correcao():
+    c = rodar([linha(correcao="")])["chamados"][0]
+    assert not c["correcao"]["disponivel"] and "mitigação" in c["titulo"] and "sem-correcao" in c["etiquetas"]
+
+
+def test_execucoes_seguidas_nao_duplicam():
+    um = rodar([linha()])
+    depois = datetime(2027, 1, 10, tzinfo=timezone.utc)
+    dois = rodar([linha()], um["chamados"], agora=depois)
+    c = dois["chamados"][0]
+    assert len(dois["chamados"]) == 1 and c["situacao"] == "sem_mudanca"
+    assert c["prazo"] == um["chamados"][0]["prazo"] == "2027-02-03"
+    tres = rodar([linha(), linha(maquina="m2")], dois["chamados"], agora=depois)
+    assert tres["chamados"][0]["situacao"] == "alterado"
+
+
+def test_subida_de_prioridade_reinicia_o_prazo():
+    um = rodar([linha()])
+    c = rodar([linha()], um["chamados"], agora=datetime(2027, 1, 10, tzinfo=timezone.utc), exposto=["m1"],
+              kev=Resultado({"CVE-2099-1": {"ransomware": False}}))["chamados"][0]
+    assert (c["prioridade"], c["prazo"], c["detectado_em"]) == ("P0", "2027-01-13", "2027-01-04")
+
+
+def test_resolvido_so_com_coleta_completa():
+    um = rodar([linha()])["chamados"]
+    outra = [linha(correcao="FIX-9")]
+    sit = lambda r: {c["chave"]: c["situacao"] for c in r["chamados"]}[um[0]["chave"]]
+    assert sit(rodar(outra, um)) == "resolvido"
+    parcial = rodar(outra, um, avisos=["lote cheio"])
+    assert sit(parcial) == "nao_confirmado"
+    volta = rodar([linha()], parcial["chamados"])
+    assert sit(volta) == "sem_mudanca"
+    # Um chamado encerrado que reaparece é novo.
+    assert sit(rodar([linha()], rodar(outra, um)["chamados"])) == "novo"
+
+
+def test_continua_vulneravel_mas_fora_das_regras_nao_e_resolvido():
+    alta = [linha(sev="High")]
+    um = rodar(alta, epss=Resultado({"CVE-2099-1": 0.5}))["chamados"]
+    assert rodar(alta, um)["chamados"][0]["situacao"] == "despriorizado"
+    fora = rodar(alta, um, epss=Resultado(situacao="indisponivel"))
+    assert fora["chamados"][0]["situacao"] == "nao_confirmado"
+
+
+# --- Graph ---
+CRED = SimpleNamespace(get_token=lambda e: SimpleNamespace(token="t"))
+
+
+def cliente(responder):
+    return httpx.Client(transport=httpx.MockTransport(responder))
+
+
+def test_429_respeita_a_espera():
+    respostas, esperas = [httpx.Response(429, headers={"Retry-After": "7"}), httpx.Response(200, json={"results": [1]})], []
+    api = g.Graph(CRED, cliente(lambda r: respostas.pop(0)), esperas.append)
+    assert api.consultar("x") == [1] and esperas == [7]
+
+
+def test_erro_de_permissao_nao_tenta_de_novo():
+    chamadas = []
+    api = g.Graph(CRED, cliente(lambda r: chamadas.append(1) or httpx.Response(403, json={"error": {"message": "negado"}})))
+    with pytest.raises(g.ErroGraph, match="403: negado"):
+        api.consultar("x")
+    assert len(chamadas) == 1
+
+
+def _api_com_maquinas(quantas):
+    import re
+
+    def responder(req):
+        total, lote = map(int, re.search(r"hash\(DeviceId, (\d+)\) == (\d+)", json.loads(req.content)["Query"]).groups())
+        return httpx.Response(200, json={"results": [{"DeviceId": i} for i in range(quantas) if i % total == lote]})
+    return g.Graph(CRED, cliente(responder))
+
+
+def test_lote_cheio_se_divide_sem_perder_nem_repetir(monkeypatch):
+    monkeypatch.setattr(g, "LIMITE_LINHAS", 10)
+    linhas, avisos = _api_com_maquinas(100).vulnerabilidades(4)
+    assert sorted(l["DeviceId"] for l in linhas) == list(range(100)) and not avisos
+
+
+def test_lote_que_nao_da_para_dividir_avisa(monkeypatch):
+    monkeypatch.setattr(g, "LIMITE_LINHAS", 10)
+    monkeypatch.setattr(g, "MAX_LOTES", 4)
+    assert _api_com_maquinas(100).vulnerabilidades(4)[1]
+
+
+def test_sem_licenca_de_exposicao_os_sinais_ficam_desconhecidos():
+    api = g.Graph(CRED, cliente(lambda r: httpx.Response(400, json={"error": {"message": "tabela não existe"}})))
+    sinais, avisos = api.ativos(['a"b'], 1)
+    assert sinais == {"exposto": None, "caminhos": None} and len(avisos) == 2
+
+
+def test_consultas_sem_marcador_sobrando():
+    assert "{{" not in g.kql("vulnerabilidades", LOTE=0, TOTAL=4) + g.kql("exposicao") + g.kql("caminhos", RELACOES='"a"', CRITICIDADE=1)
+
+
+# --- Conectores ---
+def test_epss_respeita_o_tamanho_e_nao_perde_cve(tmp_path):
+    cves = [f"CVE-2099-{i:07d}" for i in range(450)]
+    vistos = []
+
+    def responder(req):
+        texto = req.url.params["cve"]
+        assert len(texto) <= 2000
+        vistos.extend(texto.split(","))
+        return httpx.Response(200, json={"data": [{"cve": c, "epss": "0.5"} for c in texto.split(",")]})
+    r = epss.buscar(cves, cliente(responder), Cache(tmp_path, 1))
+    assert sorted(vistos) == cves and len(r.dados) == 450 and r.situacao == "ok"
+
+
+def test_kev_usa_copia_antiga_e_avisa(tmp_path):
+    corpo = {"vulnerabilities": [{"cveID": "CVE-1", "dateAdded": "2099-01-01", "knownRansomwareCampaignUse": "Known"}]}
+    vencido = Cache(tmp_path, 0)
+    assert kev.buscar(["CVE-1"], cliente(lambda r: httpx.Response(200, json=corpo)), vencido).dados["CVE-1"]["ransomware"]
+    r = kev.buscar(["CVE-1"], cliente(lambda r: httpx.Response(503)), vencido)
+    assert r.situacao == "cache_antigo" and r.dados and r.aviso
+
+
+def test_fontes_fora_do_ar(tmp_path):
+    fora, cache = cliente(lambda r: httpx.Response(500)), Cache(tmp_path, 1)
+    assert [m.buscar(["CVE-1"], fora, cache).situacao for m in (kev, epss, ssvc)] == ["indisponivel"] * 3
+
+
+def test_ssvc_tenta_de_novo(tmp_path):
+    opcoes = [{"Exploitation": "active"}, {"Automatable": "yes"}, {"Technical Impact": "total"}]
+    corpo = {"containers": {"adp": [{"metrics": [{"other": {"type": "ssvc", "content": {"options": opcoes}}}]}]}}
+    respostas = [httpx.Response(502), httpx.Response(200, json=corpo)]
+    r = ssvc.buscar(["CVE-1"], cliente(lambda _: respostas.pop(0)), Cache(tmp_path, 1))
+    assert r.situacao == "ok" and r.dados["CVE-1"]["exploracao"] == "active"
+
+
+def test_opencti(monkeypatch):
+    monkeypatch.setenv("OPENCTI_URL", "https://cti.exemplo")
+    monkeypatch.setenv("OPENCTI_TOKEN", "t")
+    no = {"name": "CVE-1", "x_opencti_score": 80, "stixCoreRelationships": {"edges": [
+        {"node": {"from": {"entity_type": "Intrusion-Set", "name": "Grupo Exemplo"}}}, {"node": {"from": {}}}]}}
+    ok = cliente(lambda r: httpx.Response(200, json={"data": {"vulnerabilities": {"edges": [{"node": no}]}}}))
+    assert opencti.buscar(["CVE-1"], ok).dados == {"CVE-1": {"pontuacao": 80, "relacionados": ["Intrusion-Set: Grupo Exemplo"]}}
+    erro = cliente(lambda r: httpx.Response(200, json={"errors": [{"message": "x"}]}))
+    assert opencti.buscar(["CVE-1"], erro).situacao == "indisponivel"
+
+
+# --- Linha de comando ---
+def test_demo_de_ponta_a_ponta(tmp_path, capsys):
+    args = ["demo", "--saida", str(tmp_path), "--config", "nao-existe.yaml"]
+    assert cli.main(args) == 0 and cli.main(args) == 0
+    r = json.loads((tmp_path / "chamados-demo.json").read_text(encoding="utf-8"))
+    jsonschema.validate(r, SCHEMA)
+    assert min(r["resumo"][p] for p in ("P0", "P1", "P2")) >= 1
+    assert {c["situacao"] for c in r["chamados"]} == {"sem_mudanca"}
+
+
+def test_historico_ilegivel_interrompe(tmp_path):
+    (tmp_path / "chamados-demo.json").write_text("{", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        cli.main(["demo", "--saida", str(tmp_path)])
+
+
+def test_demo_so_tem_dados_ficticios():
+    d = json.loads(files("triagem").joinpath("demo", "dados.json").read_text(encoding="utf-8"))
+    assert all("DEMO" in l["DeviceName"] and l["CveId"].startswith("CVE-2099-") for l in d["linhas"])
+
+
+CFG_OV = CFG["openvas"]
+
+
+def resultado_xml(ip="192.0.2.10", cves=("CVE-2099-1",), nota="9.8", qod="80", cpe="cpe:/a:exemplo:servidor_web:4.2.0",
+                  tipo="VendorFix", solucao="Update to version 4.2.7 or later. More text."):
+    refs = "".join(f'<ref type="cve" id="{c}"/>' for c in cves) + '<ref type="url" id="https://example.org"/>'
+    detalhe = f"<detection><result><details><detail><name>product</name><value>{cpe}</value></detail></details></result></detection>"
+    return (f"<result><name>Teste</name><host>{ip}<asset asset_id='a'/><hostname>demo.example</hostname></host>"
+            f"<nvt oid='1.3'><name>Exemplo RCE</name><refs>{refs}</refs><solution type='{tipo}'>{solucao}</solution></nvt>"
+            f"<severity>{nota}</severity><qod><value>{qod}</value></qod>{detalhe if cpe else ''}</result>")
+
+
+def relatorio_xml(tmp_path, *resultados, estado="Done", hosts=("192.0.2.10",)):
+    fim = "".join(f"<host><ip>{h}</ip><end>2027-01-04T09:00:00Z</end></host>" for h in hosts)
+    f = tmp_path / "r.xml"
+    f.write_text(f"<report id='1'><report id='1'><scan_run_status>{estado}</scan_run_status>{fim}"
+                 f"<results>{''.join(resultados)}</results><errors><count>0</count></errors></report></report>")
+    return f
+
+
+def rodar_openvas(caminho, anteriores=(), **cfg):
+    linhas, avisos, ativos, notas, varridas = openvas.ler(caminho, {**CFG_OV, **cfg})
+    fontes = {"kev": Resultado(), "epss": Resultado({l["CveId"]: 0.01 for l in linhas}), "ssvc": Resultado(),
+              "opencti": Resultado(situacao="desligada")}
+    r = executar(linhas, avisos, ativos, notas, lambda f, c: fontes[f], CFG, list(anteriores), AGORA, "openvas", varridas)
+    jsonschema.validate(r, SCHEMA)
+    return r
+
+
+def test_openvas_junta_testes_do_mesmo_produto(tmp_path):
+    r = rodar_openvas(relatorio_xml(tmp_path, resultado_xml(), resultado_xml(
+        cves=("CVE-2099-2", "CVE-2099-3"), solucao="Update to version 4.2.9 or later.")), expostas=[], criticas=[])
+    c, = r["chamados"]
+    assert (c["prioridade"], c["produto"], len(c["cves"]), c["dados_incompletos"]) == ("P2", "exemplo servidor web", 3, False)
+    assert "4.2.7" in c["descricao"] and "4.2.9" in c["descricao"]
+    assert c["maquinas"][0]["versoes"] == ["4.2.0"]
+
+
+def test_openvas_nao_esconde_o_que_ficou_de_fora(tmp_path):
+    r = rodar_openvas(relatorio_xml(tmp_path, resultado_xml(cves=()), resultado_xml(qod="30"), resultado_xml(nota="0.0")))
+    assert r["resumo"]["achados"] == 0
+    assert any("sem CVE" in a for a in r["avisos"]) and any("QoD" in a for a in r["avisos"])
+
+
+def test_openvas_sem_informar_exposicao_fica_incompleto(tmp_path):
+    c, = rodar_openvas(relatorio_xml(tmp_path, resultado_xml()))["chamados"]
+    assert c["dados_incompletos"] and "exposto" in c["sinais_indisponiveis"]
+
+
+def test_openvas_so_resolve_maquina_varrida_ate_o_fim(tmp_path):
+    antes = rodar_openvas(relatorio_xml(tmp_path, resultado_xml()))["chamados"]
+    casos = [(dict(), "resolvido"), (dict(hosts=("192.0.2.99",)), "nao_confirmado"), (dict(estado="Stopped"), "nao_confirmado")]
+    for args, esperado in casos:
+        assert rodar_openvas(relatorio_xml(tmp_path, **args), antes)["chamados"][0]["situacao"] == esperado
+
+
+def test_openvas_sem_produto_ou_sem_correcao(tmp_path):
+    c, = rodar_openvas(relatorio_xml(tmp_path, resultado_xml(cpe="", tipo="WillNotFix")))["chamados"]
+    assert c["produto"] == "Exemplo RCE" and not c["correcao"]["disponivel"]
+
+
+@pytest.mark.parametrize("conteudo", ["{", "<a/>", "<!DOCTYPE x [<!ENTITY a 'b'>]><report/>"])
+def test_openvas_recusa_arquivo_errado(tmp_path, conteudo, capsys):
+    (tmp_path / "x.xml").write_text(conteudo)
+    assert cli.main(["openvas", str(tmp_path / "x.xml"), "--saida", str(tmp_path)]) == 1
+
+
+def pasta_trivy(tmp_path, vulns, containers=("web-1", "web-2"), sem_relatorio=False):
+    ident = "a" * 64
+    (tmp_path / "json").mkdir(exist_ok=True)
+    (tmp_path / "containers.txt").write_text("".join(f"sha256:{ident} reg.example/app:1.2@sha256:b /{c}\n" for c in containers))
+    alvo = tmp_path / "json" / f"{ident[:16]}.json"
+    alvo.unlink(missing_ok=True)
+    if not sem_relatorio:
+        alvo.write_text(json.dumps({"Results": [{"Target": "os", "Vulnerabilities": vulns}, {"Target": "vazio"}]}))
+    return tmp_path
+
+
+def vuln(cve="CVE-2099-1", pacote="libx", corrigido="2", sev="CRITICAL"):
+    return {"VulnerabilityID": cve, "PkgName": pacote, "InstalledVersion": "1", "FixedVersion": corrigido,
+            "Severity": sev, "CVSS": {"nvd": {"V3Score": 9.8}}}
+
+
+def rodar_trivy(pasta, anteriores=()):
+    linhas, avisos, ativos, notas, varridas = trivy.ler(pasta, {"expostas": ["web-1"], "criticas": []})
+    fontes = {"kev": Resultado({"CVE-2099-1": {"ransomware": False}}), "ssvc": Resultado(), "opencti": Resultado(situacao="desligada"),
+              "epss": Resultado({l["CveId"]: 0.01 for l in linhas})}
+    r = executar(linhas, avisos, ativos, notas, lambda f, c: fontes[f], CFG, list(anteriores), AGORA, "trivy", varridas)
+    jsonschema.validate(r, SCHEMA)
+    return r
+
+
+def test_trivy_um_chamado_por_imagem(tmp_path):
+    r = rodar_trivy(pasta_trivy(tmp_path, [vuln(), vuln(pacote="liby"), vuln("CVE-2099-2")]))
+    c, = r["chamados"]
+    assert (c["prioridade"], c["produto"], len(c["cves"])) == ("P0", "reg.example/app", 2)
+    assert {m["nome"]: m["prioridade"] for m in c["maquinas"]} == {"web-1": "P0", "web-2": "P1"}
+    assert c["cves"][0]["pacotes"] == ["libx 1, corrigido na 2", "liby 1, corrigido na 2"]
+
+
+def test_trivy_ignora_kernel_e_conta_o_que_nao_tem_cve(tmp_path):
+    r = rodar_trivy(pasta_trivy(tmp_path, [vuln(pacote="linux-libc-dev"), vuln("GHSA-x")]))
+    assert r["chamados"] == [] and len(r["avisos"]) == 2
+
+
+def test_trivy_sem_correcao_fica_separado(tmp_path):
+    r = rodar_trivy(pasta_trivy(tmp_path, [vuln(), vuln("CVE-2099-2", corrigido="")]))
+    assert sorted(c["correcao"]["disponivel"] for c in r["chamados"]) == [False, True]
+
+
+def test_trivy_relatorio_faltando_nao_resolve_chamado(tmp_path):
+    antes = rodar_trivy(pasta_trivy(tmp_path, [vuln()]))["chamados"]
+    r = rodar_trivy(pasta_trivy(tmp_path, [], sem_relatorio=True), antes)
+    assert not r["coleta_completa"] and r["chamados"][0]["situacao"] == "nao_confirmado"
+    assert rodar_trivy(pasta_trivy(tmp_path, []), antes)["chamados"][0]["situacao"] == "resolvido"
+
+
+def test_trivy_descarta_ruido_mas_avisa(tmp_path):
+    v0 = {**vuln(pacote="exemplo/app"), "InstalledVersion": "v0.0.0-20250812085420-abc+dirty"}
+    r = rodar_trivy(pasta_trivy(tmp_path, [v0, vuln("CVE-2099-2", corrigido="", sev="LOW")]))
+    assert r["chamados"] == [] and "exemplo/app" in " ".join(r["avisos"]) and len(r["avisos"]) == 2
+
+
+def test_motivos_dizem_qual_cve(tmp_path):
+    c, = rodar_trivy(pasta_trivy(tmp_path, [vuln(), vuln("CVE-2099-2")]))["chamados"]
+    assert any("KEV" in m and m.endswith("CVE-2099-1") for m in c["motivos"])
+    assert any("exposta" in m and m.endswith("web-1") for m in c["motivos"])
+
+
+def test_trivy_nunca_descarta_o_que_esta_no_kev(tmp_path):
+    # CVE-2099-1 está no KEV simulado; o Debian marca como "baixa" falhas que são exploradas de verdade.
+    c, = rodar_trivy(pasta_trivy(tmp_path, [vuln(corrigido="", sev="LOW")]))["chamados"]
+    assert c["prioridade"] == "P0" and c["cves"][0]["kev"]
+
+
+def test_ordem_dentro_da_prioridade_kev_depois_epss():
+    linhas = [linha("CVE-2099-1", correcao="A"), linha("CVE-2099-2", correcao="B"), linha("CVE-2099-3", correcao="C")]
+    r = rodar(linhas, epss=Resultado({"CVE-2099-1": 0.2, "CVE-2099-2": 0.9, "CVE-2099-3": 0.01}),
+              kev=Resultado({"CVE-2099-3": {"ransomware": False}}))
+    assert [(c["prioridade"], c["correcao"]["id"]) for c in r["chamados"]] == [("P1", "C"), ("P1", "B"), ("P1", "A")]
+
+
+def test_ordem_usa_o_epss_da_falha_explorada():
+    linhas = [linha("CVE-2099-1", correcao="A"), linha("CVE-2099-2", correcao="A"), linha("CVE-2099-3", correcao="B")]
+    kev = {c: {"ransomware": True} for c in ("CVE-2099-1", "CVE-2099-3")}
+    r = rodar(linhas, kev=Resultado(kev), epss=Resultado({"CVE-2099-1": 0.05, "CVE-2099-2": 0.99, "CVE-2099-3": 0.5}))
+    assert [c["correcao"]["id"] for c in r["chamados"]] == ["B", "A"]
+
+
+def relatorio_trivy(tmp_path):
+    return rodar_trivy(pasta_trivy(tmp_path, [vuln(), vuln("CVE-2099-2", pacote="<b>x", corrigido="")]))
+
+
+def test_chamado_diz_o_que_fazer(tmp_path):
+    c = relatorio_trivy(tmp_path)["chamados"][0]
+    assert c["titulo"] == "[P0] Atualizar app" and c["acao"] == "criar" and {"kev", "exposto"} <= set(c["etiquetas"])
+    assert all(t in c["descricao"] for t in ("web-1", "web-2", "libx 1, corrigido na 2", "Como validar", c["chave"]))
+
+
+@pytest.mark.parametrize("nome, variaveis", [("glpi", {}), ("jira", {"projeto": "SEC"}), ("servicenow", {})])
+def test_modelos_prontos(tmp_path, nome, variaveis):
+    itens, _ = exportar(relatorio_trivy(tmp_path), carregar_modelo(nome), variaveis)
+    texto = json.dumps(itens, ensure_ascii=False)
+    assert len(itens) == 2 and not CAMPO_SOLTO.search(texto) and all(i["chave"] in json.dumps(i["corpo"]) for i in itens)
+    if nome == "glpi":
+        assert itens[0]["corpo"]["input"]["urgency"] == 5 and "<b>x" not in texto and "&lt;b&gt;x" in texto
+    if nome == "jira":
+        f = itens[0]["corpo"]["fields"]
+        assert f["description"]["type"] == "doc" and f["labels"][0] == itens[0]["chave"] and "kev" in f["labels"]
+
+
+CAMPO_SOLTO = __import__("re").compile(r"\{\w+\}")
+
+
+def test_modelo_sem_variavel_avisa(tmp_path):
+    with pytest.raises(ValueError, match="--var projeto"):
+        exportar(relatorio_trivy(tmp_path), carregar_modelo("jira"), {})
+
+
+def test_exportar_so_o_que_mudou(tmp_path):
+    um = relatorio_trivy(tmp_path)
+    dois = rodar_trivy(pasta_trivy(tmp_path, [vuln(), vuln("CVE-2099-2", pacote="<b>x", corrigido="")]), um["chamados"])
+    modelo = carregar_modelo("glpi")
+    assert exportar(dois, modelo, {}) == ([], 2) and len(exportar(dois, modelo, {}, todos=True)[0]) == 2
+    fim, _ = exportar(rodar_trivy(pasta_trivy(tmp_path, []), um["chamados"]), modelo, {})
+    assert {i["acao"] for i in fim} == {"encerrar"} and not any("corpo" in i for i in fim)
+
+
+def test_historico_do_formato_antigo_continua_valendo(tmp_path):
+    antes = relatorio_trivy(tmp_path)["chamados"]
+    for c in antes:
+        for campo in ("acao", "origens", "passos", "como_validar", "etiquetas"):
+            del c[campo]
+    assert {c["acao"] for c in rodar_trivy(pasta_trivy(tmp_path, []), antes)["chamados"]} == {"encerrar"}
+
+
+def test_texto_do_achado_nao_e_tratado_como_modelo(tmp_path):
+    r = rodar_trivy(pasta_trivy(tmp_path, [vuln(pacote="{projeto}")]))
+    itens, _ = exportar(r, carregar_modelo("servicenow"), {})
+    assert "{projeto}" in itens[0]["corpo"]["description"]
+
+
+@pytest.mark.parametrize("ref, curto", [("opencti/platform", "opencti/platform"), ("postgres", "postgres"),
+                                        ("docker.elastic.co/elasticsearch/elasticsearch", "elasticsearch"),
+                                        ("ghcr.io/dono/app", "dono/app"), ("grafana/grafana", "grafana")])
+def test_nome_curto_da_imagem(ref, curto):
+    assert tickets._nome_imagem(ref) == curto
+
+
+def test_titulo_do_openvas_mantem_a_barra(tmp_path):
+    x = relatorio_xml(tmp_path, resultado_xml(cpe="").replace("Exemplo RCE", "TCP/IP Exemplo"))
+    assert rodar_openvas(x)["chamados"][0]["titulo"].endswith("TCP/IP Exemplo")

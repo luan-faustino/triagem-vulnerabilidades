@@ -1,0 +1,18 @@
+# Copie para config.yaml e deixe só o que quiser mudar.
+# Credenciais ficam em variáveis de ambiente, nunca aqui (veja o README).
+prioridades:
+  epss_minimo: 0.10
+  prazos_dias: {P0: 3, P1: 14, P2: 30}
+
+openvas:
+  expostas: ["192.0.2.10"]
+  criticas: []
+
+fontes:
+  opencti: false
+
+equipes:
+  padrao: "Infraestrutura"
+  por_produto:
+    chrome: "Estações"
+    openssl: "Servidores"

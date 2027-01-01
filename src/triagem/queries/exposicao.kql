@@ -1,0 +1,9 @@
+// A documentação varia a grafia das propriedades, por isso as alternativas.
+ExposureGraphNodes
+| where set_has_element(Categories, "device") or set_has_element(Categories, "virtual_machine")
+| extend raw = NodeProperties.rawData
+| extend sinal = strcat(tostring(raw.IsInternetFacing), tostring(raw.isInternetFacing), tostring(raw.exposedToInternet))
+| extend Exposto = not(tolower(sinal) matches regex "^(false)*$")
+| mv-expand Entidade = EntityIds
+| where tostring(Entidade.type) == "DeviceInventoryId"
+| summarize Exposto = max(toint(Exposto)) by DeviceId = tostring(Entidade.id)

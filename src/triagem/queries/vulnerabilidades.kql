@@ -1,0 +1,10 @@
+DeviceTvmSoftwareVulnerabilities
+| where VulnerabilitySeverityLevel in ("Critical", "High")
+| where hash(DeviceId, {{TOTAL}}) == {{LOTE}}
+| join kind=leftouter (
+    DeviceTvmSoftwareVulnerabilitiesKB
+    | summarize arg_max(LastModifiedTime, CvssScore, IsExploitAvailable) by CveId
+  ) on CveId
+| project DeviceId, DeviceName, SoftwareVendor, SoftwareName, SoftwareVersion, CveId,
+          VulnerabilitySeverityLevel, RecommendedSecurityUpdate, RecommendedSecurityUpdateId,
+          CvssScore, IsExploitAvailable
