@@ -104,7 +104,7 @@ uv run triagem exportar saida/chamados-trivy.json --modelo jira --var projeto=SE
 uv run triagem exportar saida/chamados-trivy.json --modelo servicenow
 ```
 
-- O arquivo sai com o corpo pronto para a API. **Nada é enviado.**
+- O arquivo sai com o corpo pronto para a API. **`exportar` não envia nada.**
 - Use `--todos` na primeira carga. Depois, exporte a cada triagem, sem essa opção, para levar só o que mudou.
 - Antes de criar, procure o chamado como indica `buscar_antes`. Se ele já existir, atualize em vez de criar.
 - `encerrar` e `revisar` levam só um comentário, porque o fluxo de encerramento muda em cada empresa.
@@ -112,13 +112,32 @@ uv run triagem exportar saida/chamados-trivy.json --modelo servicenow
 
 | Modelo | O que foi verificado |
 |---|---|
-| GLPI | Testado pela API em instalações limpas do 12.0.3 e do 10.0.28, com os dados fictícios: cria, encontra pela chave e atualiza sem duplicar. A aparência na tela não foi conferida. |
+| GLPI | Testado pela API em instalações limpas do 12.0.3 e do 10.0.28, com os dados fictícios: cria, atualiza e comenta sem duplicar. A aparência na tela não foi conferida. |
 | Jira | Campos conferidos na especificação oficial. **Não testado em um Jira real.** |
 | ServiceNow | Campos conferidos só em fontes da comunidade. **Não testado em uma instância real.** |
 
 No GLPI, a API antiga (`apirest.php`) vem desligada. Ative em Configurar > Geral > API.
 
-A ferramenta só gera o arquivo. Ela não abre chamados nem altera nada no Defender.
+## Abrir os chamados no GLPI pela API
+
+1. No GLPI, ative a API e gere o token de API em um usuário com permissão para criar chamados.
+2. Defina `GLPI_URL` e `GLPI_USER_TOKEN`. Se o cliente de API exigir, defina também `GLPI_APP_TOKEN`.
+3. Simule: `uv run triagem enviar saida/chamados-trivy.json --todos`. Ele consulta o GLPI e mostra o que faria, sem gravar.
+4. Grave: repita com `--gravar`.
+
+| `acao` | O que acontece no GLPI |
+|---|---|
+| `criar` | Abre o chamado. Se já houver um aberto com a mesma chave, não mexe nele. |
+| `atualizar` | Muda título, urgência, impacto e prazo. A descrição nova vai como comentário, para não apagar o que alguém escreveu. |
+| `encerrar`, `revisar` | Só comenta. Quem encerra é a equipe. |
+
+- Enviar o mesmo arquivo de novo não duplica chamados nem comentários.
+- Chamado encerrado por alguém não é reaberto. Se a falha foi resolvida e voltou, abre um novo.
+- Um erro em um chamado não impede os demais, e o comando termina com código 1.
+- O token só é enviado por `https`, ou por `http` dentro da rede local.
+- Não rode dois envios ao mesmo tempo: os dois podem criar o mesmo chamado.
+
+Jira e ServiceNow ainda só têm a exportação em arquivo. A ferramenta não altera nada no Defender.
 
 **O JSON real mostra onde seu ambiente é vulnerável.** Trate como confidencial. A pasta `saida/` está no `.gitignore`.
 
@@ -142,3 +161,5 @@ O teste contra um OpenCTI real fica desligado por padrão. Ele **grava** dados f
 ```
 OPENCTI_TESTE_URL=http://127.0.0.1:8080 OPENCTI_TESTE_TOKEN=... uv run pytest tests/test_opencti_real.py
 ```
+
+O teste contra um GLPI real usa `GLPI_TESTE_URL` e `GLPI_TESTE_TOKEN`. Ele **cria chamados fictícios e não os apaga**: use só um GLPI de teste.

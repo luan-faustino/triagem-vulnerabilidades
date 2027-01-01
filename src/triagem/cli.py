@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from .enviar import ErroGlpi, do_ambiente, enviar
 from .exportar import carregar_modelo, exportar
 from .enrich import Cache, Resultado, epss, kev, novo_http, opencti, ssvc
 from .graph import ErroGraph, Graph, credencial_do_ambiente
@@ -132,6 +133,21 @@ def comando_exportar(args):
     print(f"Arquivo: {caminho}")
 
 
+def comando_enviar(args):
+    if not args.arquivo:
+        raise ValueError("Use: triagem enviar saida/chamados.json")
+    relatorio = json.loads(Path(args.arquivo).read_text(encoding="utf-8"))
+    titulos = {c["chave"]: c["titulo"] for c in relatorio["chamados"]}
+    with do_ambiente() as glpi:
+        resultado = enviar(relatorio, carregar_modelo(args.modelo or "glpi"), glpi, args.gravar, args.todos)
+    for chave, feito, numero, detalhe in resultado:
+        print(f"{feito:<10} {'#' + str(numero) if numero else '-':<7} {titulos[chave]}" + (f" ({detalhe})" if detalhe else ""))
+    if not resultado:
+        print("Nada a enviar. Na primeira carga, use --todos.")
+    print("Gravado no GLPI." if args.gravar else "Simulação: nada foi gravado. Para gravar, use --gravar.")
+    return 1 if any(r[1] == "erro" for r in resultado) else 0
+
+
 def comando_check(args):
     """Testa acesso, licença e nomes dos campos. Não grava nada."""
     graph, falhou = Graph(credencial_do_ambiente(), tentativas=2), False
@@ -156,18 +172,20 @@ def comando_check(args):
 def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="triagem", description=__import__("triagem.pipeline", fromlist=["x"]).__doc__)
-    p.add_argument("comando", choices=["demo", "check", "run", *LEITORES, "exportar"])
-    p.add_argument("arquivo", nargs="?", help="relatório XML do openvas, pasta do trivy ou JSON a exportar")
+    p.add_argument("comando", choices=["demo", "check", "run", *LEITORES, "exportar", "enviar"])
+    p.add_argument("arquivo", nargs="?", help="relatório XML do openvas, pasta do trivy ou JSON a exportar ou enviar")
     p.add_argument("--config", default="config.yaml")
     p.add_argument("--saida", default="saida")
     p.add_argument("--modelo", help="exportar: glpi, jira, servicenow ou um arquivo .yaml seu")
     p.add_argument("--var", action="append", default=[], help="exportar: variável do modelo, como projeto=SEC")
-    p.add_argument("--todos", action="store_true", help="exportar: inclui os chamados sem mudança")
+    p.add_argument("--todos", action="store_true", help="exportar e enviar: inclui os chamados sem mudança")
+    p.add_argument("--gravar", action="store_true", help="enviar: grava no GLPI; sem isto, só simula")
     args = p.parse_args(argv)
     try:
         return {"demo": comando_demo, "check": comando_check, "run": comando_run, "exportar": comando_exportar,
+                "enviar": comando_enviar,
                 **dict.fromkeys(LEITORES, comando_arquivo)}[args.comando](args) or 0
-    except (ErroGraph, ValueError, OSError) as e:
+    except (ErroGraph, ErroGlpi, ValueError, OSError) as e:
         print(f"Erro: {e}", file=sys.stderr)
         return 1
 
