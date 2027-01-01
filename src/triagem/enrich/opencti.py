@@ -8,15 +8,18 @@ query Vulnerabilidades($filtros: FilterGroup, $n: Int) {
   vulnerabilities(filters: $filtros, first: $n) {
     edges { node {
       name x_opencti_score
-      stixCoreRelationships(relationship_type: "targets", first: 25) {
-        edges { node { from {
-          ... on IntrusionSet { entity_type name }
-          ... on Campaign { entity_type name }
-          ... on Malware { entity_type name }
-        } } }
-      }
+      # A API aceita um tipo de relação por vez.
+      targets: stixCoreRelationships(relationship_type: "targets", first: 100) { ...Origem }
+      exploits: stixCoreRelationships(relationship_type: "exploits", first: 100) { ...Origem }
     } }
   }
+}
+fragment Origem on StixCoreRelationshipConnection {
+  edges { node { from {
+    ... on IntrusionSet { entity_type name }
+    ... on Campaign { entity_type name }
+    ... on Malware { entity_type name }
+  } } }
 }"""
 
 
@@ -38,7 +41,7 @@ def buscar(cves, http, cache=None):
                 raise ValueError("erro do GraphQL")
             for borda in corpo["data"]["vulnerabilities"]["edges"]:
                 no = borda["node"]
-                origens = [b["node"].get("from") or {} for b in no["stixCoreRelationships"]["edges"]]
+                origens = [b["node"].get("from") or {} for tipo in ("targets", "exploits") for b in no[tipo]["edges"]]
                 dados[no["name"]] = {
                     "pontuacao": no.get("x_opencti_score"),
                     "relacionados": sorted({f"{o['entity_type']}: {o['name']}" for o in origens if o.get("name")})}

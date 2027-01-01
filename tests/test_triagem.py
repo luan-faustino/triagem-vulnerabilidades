@@ -226,12 +226,66 @@ def test_ssvc_tenta_de_novo(tmp_path):
 def test_opencti(monkeypatch):
     monkeypatch.setenv("OPENCTI_URL", "https://cti.exemplo")
     monkeypatch.setenv("OPENCTI_TOKEN", "t")
-    no = {"name": "CVE-1", "x_opencti_score": 80, "stixCoreRelationships": {"edges": [
+    no = {"name": "CVE-1", "x_opencti_score": 80, "exploits": {"edges": []}, "targets": {"edges": [
         {"node": {"from": {"entity_type": "Intrusion-Set", "name": "Grupo Exemplo"}}}, {"node": {"from": {}}}]}}
     ok = cliente(lambda r: httpx.Response(200, json={"data": {"vulnerabilities": {"edges": [{"node": no}]}}}))
     assert opencti.buscar(["CVE-1"], ok).dados == {"CVE-1": {"pontuacao": 80, "relacionados": ["Intrusion-Set: Grupo Exemplo"]}}
     erro = cliente(lambda r: httpx.Response(200, json={"errors": [{"message": "x"}]}))
     assert opencti.buscar(["CVE-1"], erro).situacao == "indisponivel"
+
+
+@pytest.fixture
+def cti(monkeypatch):
+    monkeypatch.setenv("OPENCTI_URL", "https://cti.exemplo/")
+    monkeypatch.setenv("OPENCTI_TOKEN", "segredo-de-teste")
+
+
+def pagina(*nomes):
+    return httpx.Response(200, json={"data": {"vulnerabilities": {"edges": [
+        {"node": {"name": n, "x_opencti_score": 50, "targets": {"edges": []}, "exploits": {"edges": []}}} for n in nomes]}}})
+
+
+def test_opencti_divide_em_lotes_e_envia_o_token(cti):
+    pedidos = []
+
+    def responder(r):
+        pedidos.append(r)
+        return pagina(*json.loads(r.content)["variables"]["filtros"]["filters"][0]["values"])
+
+    cves = [f"CVE-2099-{n}" for n in range(120)]
+    r = opencti.buscar(cves, cliente(responder))
+    assert r.situacao == "ok" and sorted(r.dados) == sorted(cves)
+    assert [json.loads(p.content)["variables"]["n"] for p in pedidos] == [50, 50, 20]
+    assert {str(p.url) for p in pedidos} == {"https://cti.exemplo/graphql"}
+    assert pedidos[0].headers["Authorization"] == "Bearer segredo-de-teste"
+
+
+def test_opencti_que_cai_no_meio_sai_como_parcial(cti):
+    respostas = iter([pagina("CVE-2099-0"), httpx.Response(502)])
+    r = opencti.buscar([f"CVE-2099-{n}" for n in range(60)], cliente(lambda _: next(respostas)))
+    assert r.situacao == "parcial" and list(r.dados) == ["CVE-2099-0"] and r.aviso
+
+
+@pytest.mark.parametrize("resposta", [
+    httpx.Response(401), httpx.Response(200, text="<html>login</html>"),
+    httpx.Response(200, json={"errors": [{"message": "AUTH_REQUIRED"}], "data": {"vulnerabilities": None}})])
+def test_opencti_sem_acesso_avisa_sem_vazar_o_token(cti, resposta):
+    r = opencti.buscar(["CVE-2099-1"], cliente(lambda _: resposta))
+    assert r.situacao == "indisponivel" and r.dados == {} and "segredo" not in r.aviso
+
+
+def test_opencti_sem_configuracao_nem_tenta(monkeypatch):
+    monkeypatch.delenv("OPENCTI_URL", raising=False)
+    monkeypatch.delenv("OPENCTI_TOKEN", raising=False)
+    assert "OPENCTI_TOKEN" in opencti.buscar(["CVE-2099-1"], cliente(lambda _: pytest.fail("consultou"))).aviso
+
+
+def test_opencti_da_contexto_sem_mudar_a_prioridade():
+    contexto = {"CVE-2099-1": {"pontuacao": 90, "relacionados": ["Intrusion-Set: Grupo Exemplo"]}}
+    sem, = rodar([linha()])["chamados"]
+    com, = rodar([linha()], opencti=Resultado(contexto))["chamados"]
+    assert com["prioridade"] == sem["prioridade"] and com["cves"][0]["opencti"]["pontuacao"] == 90
+    assert "Grupo Exemplo" in com["descricao"] and "OpenCTI" not in sem["descricao"]
 
 
 # --- Linha de comando ---

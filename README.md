@@ -2,7 +2,7 @@
 
 Lê vulnerabilidades do Trivy (imagens de contêiner), do OpenVAS (relatório XML) ou do Microsoft Defender (Microsoft Graph), agrupa por correção, classifica em P0, P1 ou P2 e gera um JSON pronto para virar chamado.
 
-> **Estado atual:** o leitor do Trivy já rodou com varreduras reais. O do OpenVAS foi testado só com relatórios fictícios. As consultas KQL do Defender e o conector do OpenCTI ainda **não** foram validados em um ambiente real: rode `triagem check` antes de confiar no resultado.
+> **Estado atual:** o leitor do Trivy já rodou com varreduras reais. O do OpenVAS foi testado só com relatórios fictícios. O conector do OpenCTI foi validado pela API em uma instância 7.261215, com dados fictícios. As consultas KQL do Defender ainda **não** foram validadas em um ambiente real: rode `triagem check` antes de confiar no resultado.
 
 ## Testar sem tenant
 
@@ -73,6 +73,15 @@ Precisa de Defender Vulnerability Management e máquinas registradas. Exposiçã
 3. Rode `uv run triagem check` para conferir acesso, licença e nomes dos campos.
 4. Rode `uv run triagem run`.
 
+## Acrescentar contexto do OpenCTI
+
+Opcional e somente leitura. Mostra no chamado quais grupos, campanhas e malwares usam cada CVE. Não muda a prioridade.
+
+1. Em `config.yaml`, ligue `opencti: true` em `fontes`.
+2. Defina `OPENCTI_URL` e `OPENCTI_TOKEN`. Prefira o token de um usuário só de leitura.
+
+O OpenCTI precisa ter os CVEs cadastrados e ligados a ameaças. Sem isso, a consulta funciona, mas não acrescenta nada.
+
 ## O arquivo de chamados
 
 O formato está em `schema/chamados.schema.json`. Cada chamado tem uma `chave` fixa por correção, que evita duplicar quando a triagem roda de novo. Guarde o arquivo entre as execuções: ele é o histórico.
@@ -126,4 +135,10 @@ A ferramenta só gera o arquivo. Ela não abre chamados nem altera nada no Defen
 
 ```
 uv run pytest
+```
+
+O teste contra um OpenCTI real fica desligado por padrão. Ele **grava** dados fictícios pela API e os apaga no fim, então precisa de um token que possa escrever. Use uma instância de teste:
+
+```
+OPENCTI_TESTE_URL=http://127.0.0.1:8080 OPENCTI_TESTE_TOKEN=... uv run pytest tests/test_opencti_real.py
 ```

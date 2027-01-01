@@ -107,12 +107,15 @@ def _descrever(t):
                 for m in t["maquinas"]]
     cves = [f"- {c['id']} ({c['prioridade']})" + (f": {'; '.join(c['pacotes'][:2])}" if c.get("pacotes") else "")
             for c in t["cves"]]
+    ameacas = [f"- {c['id']}: {', '.join(c['opencti']['relacionados'])}" for c in t["cves"]
+               if (c["opencti"] or {}).get("relacionados")]
     aviso = [f"Atenção: avaliação incompleta, sem dados de {', '.join(t['sinais_indisponiveis'])}.", ""]
     return "\n".join([
         f"Produto: {t['produto']}", f"Correção: {t['correcao']['nome'] or t['correcao']['id'] or 'nenhuma indicada'}", "",
         *(aviso if t["dados_incompletos"] else []),
         "Por que esta prioridade:", *[f"- {m}" for m in t["motivos"]], "",
         "Onde:", *cortar(maquinas, 20, "máquina(s)"), "", "Falhas:", *cortar(cves, 10, "CVE(s), na lista completa"), "",
+        *(["Quem usa estas falhas, segundo o OpenCTI:", *cortar(ameacas, 10, "CVE(s)"), ""] if ameacas else []),
         "O que fazer:", *[f"{n}. {p}" for n, p in enumerate(t["passos"], 1)], "",
         f"Como validar: {t['como_validar']}", "", f"Identificador: {t['chave']}"])
 
