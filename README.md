@@ -29,6 +29,7 @@ O resultado fica em `saida/chamados-demo.json`. Máquinas, produtos e CVEs da de
 | Contêineres ligados no Docker | `uv run triagem trivy --docker` |
 | Um relatório de imagem do Trivy | `uv run triagem trivy relatorio.json` |
 | Um relatório do OpenVAS em XML | `uv run triagem openvas relatorio.xml` |
+| Chamados do `--docker` para corrigir | `uv run triagem corrigir saida/chamados-trivy.json` |
 
 Nenhum desses comandos altera os contêineres nem abre chamados. O resultado aparece na tela e fica na pasta `saida/`. Para consultar o KEV, o EPSS e o SSVC, a ferramenta envia só os números dos CVEs.
 
@@ -88,6 +89,50 @@ Em `config.yaml`, informe em `trivy.expostas` e `trivy.criticas` os contêineres
 - Sai um chamado por imagem para o que tem correção, porque o trabalho é atualizar a imagem. Falhas sem correção vão para outro chamado da mesma imagem, para avaliar mitigação. Cada CVE lista os pacotes afetados.
 - Haver pacote corrigido não garante que o fabricante já publicou uma imagem com ele.
 - Achados em cabeçalhos do kernel são ignorados, porque o contêiner usa o kernel do servidor.
+
+## Corrigir com segurança
+
+Para contêineres do Docker Compose já triados com `trivy --docker`. Por padrão, só avalia e não altera nada:
+
+```
+uv run triagem corrigir saida/chamados-trivy.json
+```
+
+Para cada contêiner, compara a imagem em uso com a que está escrita no seu compose e mostra quais falhas ela resolve, quais continuam e quais traz de novo. Se a versão que você usa não tiver correção, peça uma sugestão:
+
+```
+uv run triagem corrigir saida/chamados-trivy.json --sugerir
+```
+
+Ele lista as versões publicadas, analisa as mais novas do mesmo tipo e indica a mais próxima que resolve sem trazer falha P0 ou P1. Também só lê. Você decide, escreve a versão no seu compose e segue para a troca.
+
+- Analisa no máximo 6 versões por imagem. Para bancos de dados, só dentro da mesma versão principal.
+- Etiquetas sem número, como `latest` ou `stable`, ficam sem sugestão.
+- Cada análise conta no limite de downloads do registro. Se o Docker Hub limitar, espere ou use `docker login`, e avalie um por vez com `--container`.
+
+Para trocar, um serviço por vez:
+
+```
+uv run triagem corrigir saida/chamados-trivy.json --container web-1 --aplicar
+uv run triagem corrigir --container web-1 --voltar
+```
+
+1. Baixa exatamente a imagem que foi analisada, pelo identificador dela.
+2. Guarda a imagem anterior e recria só aquele serviço. Ele fica fora do ar por alguns instantes.
+3. Espera o healthcheck. Sem healthcheck, confere se o serviço fica 30 segundos ligado sem reiniciar.
+4. Se algo falhar, recoloca a imagem anterior.
+
+**A ferramenta se recusa a trocar quando:**
+
+- a imagem nova não resolve nada ou traz uma falha P0 ou P1 que a atual não tem;
+- é um banco de dados ou outro serviço conhecido por guardar dados;
+- o contêiner grava em disco e você não confirmou o backup com `--backup-feito`;
+- o contêiner está em `trivy.criticas`;
+- o compose mudou em outros pontos ou aponta para uma imagem de outro nome;
+- a imagem é construída por você, ou o serviço tem mais de uma cópia;
+- o KEV ou o EPSS não responderam.
+
+Voltar a imagem não desfaz mudanças que a versão nova tenha feito nos dados. Por isso o backup é seu, e a ferramenta não o verifica. Healthcheck aprovado também não prova que tudo funciona: teste o serviço depois. Cada troca fica registrada em `saida/correcoes.jsonl`, e o seu compose nunca é editado.
 
 ## Usar com o Defender
 

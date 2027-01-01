@@ -8,12 +8,13 @@ from pathlib import Path
 
 import yaml
 
+from .corrigir import Servico, aplicar, avaliar, sugerir, voltar
 from .enviar import ErroGlpi, do_ambiente, enviar
 from .exportar import carregar_modelo, exportar
 from .enrich import Cache, Resultado, epss, kev, novo_http, opencti, ssvc
 from .graph import ErroGraph, Graph, credencial_do_ambiente
 from .openvas import ler as ler_openvas
-from .trivy import ler as ler_trivy, varrer
+from .trivy import exigir_programas, ler as ler_trivy, varrer
 from .pipeline import executar
 from .tickets import pendente
 
@@ -199,6 +200,125 @@ def comando_enviar(args):
     return 1 if any(r[1] == "erro" for r in resultado) else 0
 
 
+def _contar(cves):
+    return ", ".join(f"{n} {p}" for p in ("P0", "P1", "P2") if (n := sum(v == p for v in cves.values()))) or "nenhuma"
+
+
+def mostrar_avaliacao(r):
+    print(f"\n{r['container']}\n  Imagem em uso: {r['de']}")
+    if r["digest"]:
+        print(f"  Imagem nova:   {r['para']}" + (f", criada em {r['criada_em']}" if r["criada_em"] else ""))
+        print(f"  Resolve: {_contar(r['resolvidos'])} | Continuam: {_contar(r['continuam'])} | Novas: {_contar(r['novos'])}")
+    for t in r["travas"]:
+        print(f"  Não troca: {t}.")
+    if not r["travas"]:
+        print(f"  Pode trocar: triagem corrigir ARQUIVO --container {r['container']} --aplicar")
+
+
+def mostrar_sugestao(r):
+    print(f"\n{r['container']}\n  Imagem em uso: {r['de']}")
+    m = r["melhor"]
+    if not r["analisadas"]:
+        print("  Não há versão mais nova" + (" na mesma versão principal." if r["banco"] else "."))
+        return
+    if not m:
+        print(f"  Analisei {r['analisadas']} versão(ões) mais nova(s), e nenhuma resolve sem trazer falha urgente.")
+        return
+    print(f"  Sugestão:      {m['ref']}" + (f"@{m['digest'].split('@')[1]}" if r["fixada"] and m["digest"] else ""))
+    print(f"  Resolve: {_contar(m['resolvidos'])} | Continuam: {_contar(m['continuam'])} | Novas: {_contar(m['novos'])}")
+    if any(m["sobra"][:2]):
+        print("  Atenção: é a melhor que encontrei, mas ainda ficam falhas urgentes.")
+    if m["principal"]:
+        print("  Atenção: muda a versão principal. Leia as notas da versão, porque pode exigir ajustes.")
+    if r["banco"]:
+        print("  Atenção: guarda dados. Faça backup e troque à mão.")
+
+
+def _registrar(pasta, **dados):
+    pasta.mkdir(parents=True, exist_ok=True)
+    with (pasta / "correcoes.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"em": datetime.now().astimezone().isoformat(timespec="seconds"), **dados}, ensure_ascii=False) + "\n")
+
+
+def comando_corrigir(args):
+    """Avalia a troca de imagem dos contêineres com chamado aberto. Só troca com --aplicar, um de cada vez."""
+    if (args.aplicar or args.voltar) and not args.container:
+        raise ValueError("Escolha um serviço por vez: --container NOME")
+    if args.aplicar + args.voltar + args.sugerir > 1:
+        raise ValueError("Use só um por vez: --sugerir, --aplicar ou --voltar.")
+    pasta = Path(args.saida)
+    if args.voltar:
+        return _voltar(args.container, pasta)
+    if not args.arquivo:
+        raise ValueError("Use: triagem corrigir saida/chamados-trivy.json")
+    cfg = carregar_config(args.config)
+    abertos = [c for c in ler_relatorio(args.arquivo)["chamados"]
+               if "trivy" in c["origens"] and c["situacao"] not in ("resolvido", "despriorizado")]
+    alvos = list(dict.fromkeys(m["nome"] for c in abertos if c["correcao"]["disponivel"] for m in c["maquinas"]))
+    if args.container:
+        if args.container not in alvos:
+            raise ValueError(f"{args.container} não tem chamado com correção neste arquivo.")
+        alvos = [args.container]
+    exigir_programas()
+    buscar, podem = buscador(cfg), 0
+    if args.sugerir:
+        return _sugerir(alvos, cfg, buscar)
+    for nome in alvos:
+        try:
+            r = avaliar(nome, cfg, buscar, datetime.now().astimezone(), args.backup_feito)
+        except ValueError as e:
+            print(f"\n{nome}\n  Não avaliei: {e}")
+            continue
+        mostrar_avaliacao(r)
+        podem += not r["travas"]
+    if not args.aplicar:
+        print(f"\n{podem} de {len(alvos)} podem ser trocados com segurança. Nada foi alterado.")
+        return 0
+    if not podem:
+        return 1
+    print(f"\nTrocando {nome}. O serviço fica fora do ar por alguns instantes.")
+    certo, detalhe = aplicar(r, pasta)
+    _registrar(pasta, container=r["container"], acao="corrigir", certo=certo, detalhe=detalhe, de=r["de"],
+               imagem_anterior=r["servico"].imagem, para=r["para"], digest=r["digest"])
+    print(f"{'Corrigido' if certo else 'Não deu certo'}: {detalhe}.")
+    if certo:
+        print(f"Para desfazer: triagem corrigir --container {r['container']} --voltar")
+    return 0 if certo else 1
+
+
+def _sugerir(alvos, cfg, buscar):
+    http, guardadas, achou = novo_http(), {}, 0
+    for nome in alvos:
+        try:
+            r = sugerir(nome, cfg, buscar, datetime.now().astimezone(), http, guardadas,
+                        lambda m: print(m, file=sys.stderr))
+        except ValueError as e:
+            print(f"\n{nome}\n  Sem sugestão: {e}")
+            continue
+        mostrar_sugestao(r)
+        achou += bool(r["melhor"])
+    print(f"\nSugestões: {achou}. Nada foi alterado. Para usar uma, troque a versão no seu compose e rode o corrigir de novo.")
+    return 0
+
+
+def _voltar(nome, pasta):
+    try:
+        linhas = (pasta / "correcoes.jsonl").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        linhas = []
+    ultima = next((d for d in map(json.loads, reversed(linhas)) if d["container"] == nome), None)
+    if not ultima or ultima["acao"] != "corrigir" or not ultima["certo"]:
+        raise ValueError(f"Não há correção de {nome} para desfazer.")
+    s = Servico(nome)
+    s.ref = ultima["de"]
+    detalhe = voltar(s, pasta)
+    _registrar(pasta, container=nome, acao="voltar", certo=True, detalhe=detalhe)
+    print(f"{detalhe[0].upper()}{detalhe[1:]}.")
+    if ultima["para"] != ultima["de"]:
+        print(f"O compose ainda pede {ultima['para']}. Volte a versão lá também.")
+    return 0
+
+
 def comando_check(args):
     """Testa acesso, licença e nomes dos campos. Não grava nada."""
     graph, falhou = Graph(credencial_do_ambiente(), tentativas=2), False
@@ -224,7 +344,7 @@ def main(argv=None):
     for saida in (sys.stdout, sys.stderr):
         saida.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="triagem", description=__import__("triagem.pipeline", fromlist=["x"]).__doc__)
-    p.add_argument("comando", choices=["demo", "check", "run", *LEITORES, "exportar", "enviar", "confirmar"])
+    p.add_argument("comando", choices=["demo", "check", "run", *LEITORES, "exportar", "enviar", "confirmar", "corrigir"])
     p.add_argument("arquivo", nargs="?", help="relatório do openvas (XML) ou do trivy (JSON ou pasta), ou JSON a exportar ou enviar")
     p.add_argument("--config", help="arquivo de configuração; sem isto, usa config.yaml se existir")
     p.add_argument("--saida", default="saida")
@@ -233,10 +353,15 @@ def main(argv=None):
     p.add_argument("--todos", action="store_true", help="exportar e enviar: inclui os chamados sem mudança")
     p.add_argument("--gravar", action="store_true", help="enviar: grava no GLPI; sem isto, só simula")
     p.add_argument("--docker", action="store_true", help="trivy: varre os contêineres ligados neste Docker")
+    p.add_argument("--container", help="corrigir: contêiner a avaliar ou trocar")
+    p.add_argument("--sugerir", action="store_true", help="corrigir: procura a versão mais próxima que resolve")
+    p.add_argument("--aplicar", action="store_true", help="corrigir: troca a imagem; sem isto, só avalia")
+    p.add_argument("--backup-feito", action="store_true", help="corrigir: confirma que há backup do que o contêiner grava")
+    p.add_argument("--voltar", action="store_true", help="corrigir: recoloca a imagem de antes da última correção")
     args = p.parse_args(argv)
     try:
         return {"demo": comando_demo, "check": comando_check, "run": comando_run, "exportar": comando_exportar,
-                "enviar": comando_enviar, "confirmar": comando_confirmar,
+                "enviar": comando_enviar, "confirmar": comando_confirmar, "corrigir": comando_corrigir,
                 **dict.fromkeys(LEITORES, comando_arquivo)}[args.comando](args) or 0
     except (ErroGraph, ErroGlpi, ValueError, OSError, yaml.YAMLError) as e:
         print(f"Erro: {e}", file=sys.stderr)

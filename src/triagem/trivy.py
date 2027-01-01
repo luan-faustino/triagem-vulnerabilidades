@@ -20,11 +20,22 @@ def _imagem(ref):
     return (base, tag) if base and "/" not in tag else (nome, "")
 
 
-def varrer(pasta, avisar=print):
-    """Roda o Trivy nas imagens dos contêineres ligados neste Docker. Não altera nenhum contêiner."""
+def exigir_programas():
     for programa, site in (("docker", "https://docs.docker.com/get-docker/"), ("trivy", "https://trivy.dev")):
         if not shutil.which(programa):
             raise ValueError(f"Não achei o {programa} neste computador. Instale em {site} e rode de novo.")
+
+
+def varrer_imagem(alvo, destino, origem, plataforma=None):
+    """origem: docker (imagem deste computador) ou remote (direto do registro, sem baixar para o Docker)."""
+    _rodar("trivy", "image", "--image-src", origem, "--scanners", "vuln", "--format", "json", "--quiet",
+           "--output", str(destino), *(["--platform", plataforma] if plataforma else []), alvo)
+    return _relatorio(destino)
+
+
+def varrer(pasta, avisar=print):
+    """Roda o Trivy nas imagens dos contêineres ligados neste Docker. Não altera nenhum contêiner."""
+    exigir_programas()
     ids = _rodar("docker", "ps", "-q", "--no-trunc").split()
     if not ids:
         raise ValueError("Não há nenhum contêiner ligado neste Docker.")
@@ -43,8 +54,7 @@ def varrer(pasta, avisar=print):
         destino = pasta / "json" / f"{ident[:16]}.json"
         destino.unlink(missing_ok=True)   # um relatório antigo passaria por atual se este falhar
         try:
-            _rodar("trivy", "image", "--image-src", "docker", "--scanners", "vuln", "--format", "json", "--quiet",
-                   "--output", str(destino), ident)
+            varrer_imagem(ident, destino, "docker")
         except ValueError as e:
             destino.unlink(missing_ok=True)
             avisar(f"  {e}")
@@ -112,10 +122,15 @@ def _carregar_containers(pasta):
 
 def ler(caminho, cfg):
     """caminho: um relatório do Trivy, uma pasta com vários ou a pasta gerada por varrer()."""
+    return interpretar(_carregar(Path(caminho)), cfg)
+
+
+def interpretar(entradas, cfg):
+    """entradas: [(nome da imagem, contêineres ou None, relatório ou None)]."""
 
     linhas, avisos, notas, varridas, faltaram, sem_cve, kernel = [], [], [], set(), [], set(), set()
     sem_versao = set()
-    for ident, (ref, containers, dados) in enumerate(_carregar(Path(caminho))):
+    for ident, (ref, containers, dados) in enumerate(entradas):
         if dados is None:
             faltaram.append(ref)
             continue
