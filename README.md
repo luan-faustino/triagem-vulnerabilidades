@@ -22,6 +22,16 @@ uv run triagem demo
 
 O resultado fica em `saida/chamados-demo.json`. Máquinas, produtos e CVEs da demonstração são inventados.
 
+## Usar no seu ambiente
+
+| Você tem | Rode |
+|---|---|
+| Contêineres ligados no Docker | `uv run triagem trivy --docker` |
+| Um relatório de imagem do Trivy | `uv run triagem trivy relatorio.json` |
+| Um relatório do OpenVAS em XML | `uv run triagem openvas relatorio.xml` |
+
+Nenhum desses comandos altera os contêineres nem abre chamados. O resultado aparece na tela e fica na pasta `saida/`. Para consultar o KEV, o EPSS e o SSVC, a ferramenta envia só os números dos CVEs.
+
 ## Como a prioridade é decidida
 
 A conta é feita por CVE e máquina. Depois, cada correção recebe a prioridade mais alta do grupo e lista as máquinas com a prioridade de cada uma.
@@ -56,16 +66,25 @@ Varra somente máquinas suas ou com autorização por escrito.
 
 ## Usar com o Trivy
 
-Monte uma pasta com um relatório por imagem e a lista de contêineres:
+Precisa do [Trivy](https://trivy.dev) instalado.
+
+**Todos os contêineres ligados.** Varre a imagem de cada um e diz no chamado em quais contêineres ela roda. A primeira vez demora mais, porque o Trivy baixa a base de vulnerabilidades.
 
 ```
-varredura/
-  containers.txt    sha256:<id da imagem> <nome da imagem> /<contêiner>
-  json/<16 primeiros caracteres do id>.json
+uv run triagem trivy --docker
 ```
 
-`docker inspect --format '{{.Image}} {{.Config.Image}} {{.Name}}'` gera cada linha de `containers.txt`, e `trivy image --scanners vuln --format json` gera os relatórios. Depois rode `uv run triagem trivy varredura`.
+**Uma imagem.** Para várias, grave um relatório de cada na mesma pasta e informe a pasta.
 
+```
+trivy image --format json --output nginx.json nginx:latest
+uv run triagem trivy nginx.json
+```
+
+Em `config.yaml`, informe em `trivy.expostas` e `trivy.criticas` os contêineres expostos à internet ou críticos. Ao ler um relatório avulso, use o nome da imagem sem a versão, como `nginx`. Sem isso, os chamados saem como incompletos.
+
+- O `--docker` usa o Docker deste computador e precisa de permissão para acessá-lo. Contêiner desligado fica fora.
+- Só varreduras de imagem são aceitas. Relatórios de `trivy fs` e `trivy repo` ainda não.
 - Sai um chamado por imagem para o que tem correção, porque o trabalho é atualizar a imagem. Falhas sem correção vão para outro chamado da mesma imagem, para avaliar mitigação. Cada CVE lista os pacotes afetados.
 - Haver pacote corrigido não garante que o fabricante já publicou uma imagem com ele.
 - Achados em cabeçalhos do kernel são ignorados, porque o contêiner usa o kernel do servidor.

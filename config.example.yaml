@@ -8,6 +8,10 @@ openvas:
   expostas: ["192.0.2.10"]
   criticas: []
 
+trivy:
+  expostas: ["nginx-1"]   # nome do contêiner, ou da imagem ao ler um relatório avulso
+  criticas: []
+
 fontes:
   opencti: false
 

@@ -677,3 +677,75 @@ def test_exemplo_do_guia_funciona(tmp_path):
     mostrado = json.loads(guia.split("```json\n")[1].split("```")[0])
     assert len(itens) == 4 and itens[0].keys() == mostrado.keys() and itens[0]["corpo"].keys() == mostrado["corpo"].keys()
     assert itens[0]["corpo"]["fila"] == "Redes" and "vulnerabilidade" in itens[0]["corpo"]["marcadores"]
+
+
+def relatorio_direto(nome="reg.example/app:1.0", tipo="container_image", vulns=None):
+    return json.dumps({"ArtifactName": nome, "ArtifactType": tipo, "Results": [{"Vulnerabilities": vulns or [vuln()]}]})
+
+
+@pytest.mark.parametrize("codificacao", ["utf-8", "utf-16"])
+def test_trivy_le_o_arquivo_direto(tmp_path, codificacao):
+    (tmp_path / "app.json").write_text(relatorio_direto(), encoding=codificacao)
+    (c,) = rodar_trivy(tmp_path / "app.json")["chamados"]
+    assert c["titulo"].endswith("Atualizar app") and [(m["id"], m["versoes"]) for m in c["maquinas"]] == [("reg.example/app", ["1.0"])]
+
+
+def test_trivy_nova_versao_da_imagem_resolve(tmp_path):
+    arquivo = tmp_path / "app.json"
+    arquivo.write_text(relatorio_direto(), encoding="utf-8")
+    um = rodar_trivy(arquivo)["chamados"]
+    arquivo.write_text(relatorio_direto("outra:1"), encoding="utf-8")
+    assert "nao_confirmado" in {c["situacao"] for c in rodar_trivy(arquivo, um)["chamados"]}
+    arquivo.write_text(json.dumps({"ArtifactName": "reg.example/app:2.0", "ArtifactType": "container_image"}), encoding="utf-8")
+    assert [c["situacao"] for c in rodar_trivy(arquivo, um)["chamados"]] == ["resolvido"]
+
+
+def test_trivy_le_pasta_com_varios_e_avisa_do_ilegivel(tmp_path):
+    (tmp_path / "a.json").write_text(relatorio_direto("a:1"), encoding="utf-8")
+    (tmp_path / "b.json").write_text(relatorio_direto("b:1"), encoding="utf-8")
+    (tmp_path / "c.json").write_text("{", encoding="utf-8")
+    r = rodar_trivy(tmp_path)
+    assert len(r["chamados"]) == 2 and not r["coleta_completa"] and "c.json" in " ".join(r["avisos"])
+
+
+@pytest.mark.parametrize("conteudo, erro", [("{}", "não é um relatório do Trivy"), ("{", "Expecting"),
+                                            (relatorio_direto(tipo="filesystem"), "filesystem")])
+def test_trivy_arquivo_errado_e_explicado(tmp_path, capsys, conteudo, erro):
+    (tmp_path / "x.json").write_text(conteudo, encoding="utf-8")
+    assert cli.main(["trivy", str(tmp_path / "x.json"), "--saida", str(tmp_path), "--config", PADRAO]) == 1
+    assert erro in capsys.readouterr().err
+
+
+@pytest.fixture
+def docker_falso(monkeypatch):
+    a, b = "a" * 64, "b" * 64
+    def rodar(comando, **_):
+        saida = ""
+        if comando[:2] == ("docker", "ps"):
+            saida = "c1\nc2\nc3\n"
+        elif comando[:2] == ("docker", "inspect"):
+            saida = f"sha256:{a} app:1 /web-1\nsha256:{a} app:1 /web-2\nsha256:{b} sha256:{b} /solto\n"
+        elif comando[-1] == b:
+            return SimpleNamespace(returncode=1, stdout="", stderr="log\nFATAL sem acesso")
+        else:
+            Path(comando[comando.index("--output") + 1]).write_text(relatorio_direto("app:1"), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout=saida, stderr="")
+    monkeypatch.setattr(trivy.subprocess, "run", rodar)
+    monkeypatch.setattr(trivy.shutil, "which", lambda p: p)
+
+
+def test_varre_os_containers_do_docker(tmp_path, docker_falso):
+    (tmp_path / "json").mkdir()
+    (tmp_path / "json" / ("b" * 16 + ".json")).write_text(relatorio_direto("velho:1"), encoding="utf-8")
+    mensagens = []
+    r = rodar_trivy(trivy.varrer(tmp_path, mensagens.append))
+    assert [[m["nome"] for m in c["maquinas"]] for c in r["chamados"]] == [["web-1", "web-2"]]
+    assert "  trivy falhou: FATAL sem acesso" in mensagens and "solto" in r["avisos"][0] and not r["coleta_completa"]
+
+
+def test_varrer_sem_trivy_ou_com_uso_errado(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(trivy.shutil, "which", lambda p: None if p == "trivy" else p)
+    base = ["--saida", str(tmp_path), "--config", PADRAO]
+    assert cli.main(["trivy", "--docker", *base]) == 1 and "Não achei o trivy" in capsys.readouterr().err
+    assert cli.main(["trivy", *base]) == 1 and "--docker" in capsys.readouterr().err
+    assert cli.main(["openvas", "--docker", *base]) == 1 and "só com o trivy" in capsys.readouterr().err

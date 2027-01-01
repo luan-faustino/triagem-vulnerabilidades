@@ -13,7 +13,7 @@ from .exportar import carregar_modelo, exportar
 from .enrich import Cache, Resultado, epss, kev, novo_http, opencti, ssvc
 from .graph import ErroGraph, Graph, credencial_do_ambiente
 from .openvas import ler as ler_openvas
-from .trivy import ler as ler_trivy
+from .trivy import ler as ler_trivy, varrer
 from .pipeline import executar
 from .tickets import pendente
 
@@ -107,9 +107,14 @@ def comando_run(args):
 def comando_arquivo(args):
     """OpenVAS e Trivy: a coleta já foi feita e está em disco."""
     origem = args.comando
-    if not args.arquivo:
-        raise ValueError(f"Informe o relatório: triagem {origem} caminho")
     cfg = carregar_config(args.config)
+    if args.docker:
+        if origem != "trivy" or args.arquivo:
+            raise ValueError("Use --docker só com o trivy e sem arquivo: triagem trivy --docker")
+        args.arquivo = varrer(Path(args.saida) / "varredura-trivy")
+    if not args.arquivo:
+        raise ValueError(f"Informe o relatório: triagem {origem} caminho"
+                         + (". Para varrer os contêineres ligados: triagem trivy --docker" if origem == "trivy" else ""))
     caminho = Path(args.saida) / f"chamados-{origem}.json"
     linhas, avisos, ativos, notas, varridas = LEITORES[origem](args.arquivo, cfg[origem])
     r = executar(linhas, avisos, ativos, notas, buscador(cfg), cfg, ler_anteriores(caminho),
@@ -216,16 +221,18 @@ def comando_check(args):
 
 
 def main(argv=None):
-    sys.stdout.reconfigure(encoding="utf-8")
+    for saida in (sys.stdout, sys.stderr):
+        saida.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="triagem", description=__import__("triagem.pipeline", fromlist=["x"]).__doc__)
     p.add_argument("comando", choices=["demo", "check", "run", *LEITORES, "exportar", "enviar", "confirmar"])
-    p.add_argument("arquivo", nargs="?", help="relatório XML do openvas, pasta do trivy ou JSON a exportar ou enviar")
+    p.add_argument("arquivo", nargs="?", help="relatório do openvas (XML) ou do trivy (JSON ou pasta), ou JSON a exportar ou enviar")
     p.add_argument("--config", help="arquivo de configuração; sem isto, usa config.yaml se existir")
     p.add_argument("--saida", default="saida")
     p.add_argument("--modelo", help="exportar: glpi, jira, servicenow ou um arquivo .yaml seu")
     p.add_argument("--var", action="append", default=[], help="exportar: variável do modelo, como projeto=SEC")
     p.add_argument("--todos", action="store_true", help="exportar e enviar: inclui os chamados sem mudança")
     p.add_argument("--gravar", action="store_true", help="enviar: grava no GLPI; sem isto, só simula")
+    p.add_argument("--docker", action="store_true", help="trivy: varre os contêineres ligados neste Docker")
     args = p.parse_args(argv)
     try:
         return {"demo": comando_demo, "check": comando_check, "run": comando_run, "exportar": comando_exportar,
