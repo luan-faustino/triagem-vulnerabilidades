@@ -1,16 +1,22 @@
 # Triagem de vulnerabilidades
 
+[![testes](https://github.com/luan-faustino/triagem-vulnerabilidades/actions/workflows/testes.yml/badge.svg)](https://github.com/luan-faustino/triagem-vulnerabilidades/actions/workflows/testes.yml)
+
 Lê vulnerabilidades do Trivy (imagens de contêiner), do OpenVAS (relatório XML) ou do Microsoft Defender (Microsoft Graph), agrupa por correção, classifica em P0, P1 ou P2 e gera um JSON pronto para virar chamado.
+
+<img src="docs/img/resumo.png" width="520" alt="37 achados fictícios viram 4 chamados: servidor web em P0 com prazo de 3 dias, navegador em P1 com 14 dias, biblioteca de criptografia e sistema legado em P2 com 30 dias">
 
 > **Estado atual:** os leitores do Trivy e do OpenVAS já rodaram com varreduras reais. O conector do OpenCTI foi validado pela API em uma instância 7.261215, com dados fictícios. A integração com o Microsoft Defender está em desenvolvimento: rode `triagem check` no seu ambiente antes de usar.
 
 Quer usar com a sua ferramenta de chamados? Veja [como adaptar o JSON](docs/adaptar-json.md).
 
-## Testar sem tenant
+## Testar com dados fictícios
 
 Requer [uv](https://docs.astral.sh/uv/).
 
 ```
+git clone https://github.com/luan-faustino/triagem-vulnerabilidades
+cd triagem-vulnerabilidades
 uv run triagem demo
 ```
 
@@ -22,7 +28,7 @@ A conta é feita por CVE e máquina. Depois, cada correção recebe a prioridade
 
 | Prioridade | Quando | Prazo |
 |---|---|---|
-| P0 | Está no KEV e tem EPSS de 10% ou mais, ou a máquina está exposta à internet, tem caminho até um ativo crítico ou a falha é usada em ransomware | 3 dias |
+| P0 | Está no KEV **e** atende a pelo menos uma condição: EPSS de 10% ou mais, máquina exposta à internet, caminho até um ativo crítico ou uso em ransomware | 3 dias |
 | P1 | Está no KEV sem as condições acima, ou tem EPSS de 10% ou mais com gravidade média ou maior, ou tem exploit público em máquina exposta ou com caminho até ativo crítico | 14 dias |
 | P2 | Demais críticas | 30 dias |
 
@@ -130,6 +136,8 @@ No GLPI, a API antiga (`apirest.php`) vem desligada. Ative em Configurar > Geral
 
 ## Abrir os chamados no GLPI pela API
 
+<img src="docs/img/glpi.png" width="520" alt="Lista com os 4 chamados fictícios no GLPI e o texto do chamado P0, com os motivos da prioridade">
+
 1. No GLPI, ative a API e gere o token de API em um usuário com permissão para criar chamados.
 2. Defina `GLPI_URL` e `GLPI_USER_TOKEN`. Se o cliente de API exigir, defina também `GLPI_APP_TOKEN`.
 3. Simule: `uv run triagem enviar saida/chamados-trivy.json`. Ele consulta o GLPI e mostra o que faria, sem gravar.
@@ -174,3 +182,7 @@ OPENCTI_TESTE_URL=http://127.0.0.1:8080 OPENCTI_TESTE_TOKEN=... uv run pytest te
 ```
 
 O teste contra um GLPI real usa `GLPI_TESTE_URL` e `GLPI_TESTE_TOKEN`. Ele **cria chamados fictícios e não os apaga**: use só um GLPI de teste.
+
+## Licença
+
+[MIT](LICENSE). Pode usar, modificar e distribuir, mantendo o aviso de autoria.
