@@ -56,7 +56,7 @@ def ler(caminho, cfg):
         avisos.append(f"A varredura registrou {erros} erro(s); parte dos testes pode não ter rodado.")
     varridas = {_texto(h, "ip") for h in relatorio.iterfind("host") if _texto(h, "end")}
 
-    linhas, maquinas, sem_cve, baixa_confianca = [], {}, 0, 0
+    linhas, maquinas, sem_cve = [], {}, 0
     solucoes = {}
     for r in relatorio.iterfind("results/result"):
         nota = _numero(_texto(r, "severity"))
@@ -65,9 +65,7 @@ def ler(caminho, cfg):
         ip = " ".join((r.find("host").text or "").split())
         nome = _texto(r, "host/hostname") or ip
         maquinas[ip] = nome
-        if (_numero(_texto(r, "qod/value")) or 0) < cfg["qod_minimo"]:
-            baixa_confianca += 1
-            continue
+        incerto = (_numero(_texto(r, "qod/value")) or 0) < cfg["qod_minimo"]
         cves = sorted({x.get("id") for x in r.iterfind("nvt/refs/ref") if (x.get("type") or "").lower() == "cve"})
         if not cves:
             sem_cve += nota >= 7
@@ -83,19 +81,25 @@ def ler(caminho, cfg):
             solucoes.setdefault(correcao_id, {})[texto] = None
         linhas += [{"DeviceId": ip, "DeviceName": nome, "SoftwareVendor": fabricante, "SoftwareName": produto,
                     "SoftwareVersion": versao, "CveId": c, "VulnerabilitySeverityLevel": _severidade(nota),
-                    "CvssScore": nota, "RecommendedSecurityUpdateId": correcao_id, "IsExploitAvailable": None}
+                    "CvssScore": nota, "RecommendedSecurityUpdateId": correcao_id, "IsExploitAvailable": None,
+                    "ConfiancaBaixa": incerto}
                    for c in cves]
+    # Se outro teste confirmou a mesma falha na mesma máquina, ela não é mais incerta.
+    confirmadas = {(l["DeviceId"], l["CveId"]) for l in linhas if not l["ConfiancaBaixa"]}
     for l in linhas:
+        l["ConfiancaBaixa"] = (l["DeviceId"], l["CveId"]) not in confirmadas
         textos = list(solucoes.get(l["RecommendedSecurityUpdateId"], ()))
         l["RecommendedSecurityUpdate"] = (
             None if not textos else f"a correção do fabricante ({textos[0]})" if len(textos) == 1
             else "a versão que atenda a todas as indicações: " + "; ".join(sorted(textos)))
 
+    tipos = {(x.get("type") or "").lower() for x in relatorio.iterfind("results/result/nvt/refs/ref")}
+    if "cve" not in tipos and tipos & {"dfn-cert", "cert-bund"}:
+        avisos.append("O relatório veio sem nenhum CVE, embora cite boletins ligados a CVEs. Isso acontece quando o "
+                      "gvmd ainda não releu a base: reinicie o gvmd e exporte de novo.")
     if sem_cve:
         notas.append(f"{sem_cve} resultado(s) de severidade alta ou crítica sem CVE ficaram fora da triagem. "
                      "Veja no painel do OpenVAS.")
-    if baixa_confianca:
-        notas.append(f"{baixa_confianca} resultado(s) com confiança (QoD) abaixo de {cfg['qod_minimo']}% foram ignorados.")
     expostas, criticas = _marcadas(cfg["expostas"], maquinas), _marcadas(cfg["criticas"], maquinas)
     if expostas is None or criticas is None:
         notas.append("Informe em openvas.expostas e openvas.criticas quais máquinas são expostas à internet ou "

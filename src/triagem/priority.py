@@ -8,7 +8,14 @@ TEXTO = {
     "exploit_publico": "há exploit público, segundo a fonte da coleta",
     "severidade_critica": "severidade crítica, segundo a fonte da coleta",
 }
-SINAIS = {*TEXTO, "epss_alto"}
+SINAIS = {*TEXTO, "epss_alto", "severidade_relevante"}
+
+
+def _relevante(a):
+    """Média ou maior. Só é False quando a fonte informa gravidade baixa; sem informação, não rebaixa."""
+    if (a["cvss"] or 0) >= 4 or a["severidade"] in ("Medium", "High", "Critical"):
+        return True
+    return a["cvss"] is None and a["severidade"] != "Low"
 
 
 def sinais(achado, kev, epss, ativos, epss_minimo):
@@ -25,6 +32,7 @@ def sinais(achado, kev, epss, ativos, epss_minimo):
         "caminho_critico": None if caminhos is None else maquina in caminhos,
         "exploit_publico": achado["exploit"],
         "severidade_critica": achado["severidade"] == "Critical",
+        "severidade_relevante": _relevante(achado),
     }
 
 

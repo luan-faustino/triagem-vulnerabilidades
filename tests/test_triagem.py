@@ -19,7 +19,7 @@ REGRAS = CFG["prioridades"]["regras"]
 AGORA = datetime(2027, 1, 4, 9, tzinfo=timezone.utc)
 SCHEMA = json.loads((Path(__file__).parents[1] / "schema/chamados.schema.json").read_text(encoding="utf-8"))
 NADA = dict(kev=False, ransomware=False, epss_alto=False, exposto=False, caminho_critico=False,
-            exploit_publico=False, severidade_critica=False)
+            exploit_publico=False, severidade_critica=False, severidade_relevante=True)
 
 
 def linha(cve="CVE-2099-1", maquina="m1", sev="Critical", correcao="FIX-1", exploit=False, produto="app"):
@@ -44,6 +44,8 @@ def rodar(linhas, anteriores=(), avisos=(), agora=AGORA, exposto=(), ativos=None
     (dict(kev=True, epss_alto=True), "P0"),
     (dict(kev=True), "P1"),
     (dict(epss_alto=True), "P1"),
+    (dict(epss_alto=True, severidade_relevante=False), None),
+    (dict(kev=True, epss_alto=True, severidade_relevante=False), "P0"),
     (dict(exploit_publico=True, exposto=True), "P1"),
     (dict(exploit_publico=True), None),
     (dict(exposto=True), None),
@@ -69,6 +71,18 @@ def test_regra_invalida():
 @pytest.mark.parametrize("nota, esperado", [(0.10, "P1"), (0.0999, "P2")])
 def test_limite_do_epss(nota, esperado):
     assert rodar([linha()], epss=Resultado({"CVE-2099-1": nota}))["chamados"][0]["prioridade"] == esperado
+
+
+@pytest.mark.parametrize("sev, cvss, vira", [
+    ("Low", "2.1", False), ("Low", None, False), ("Low", "3.9", False), ("Medium", "4.0", True),
+    ("Low", "9.8", True), ("Medium", None, True), ("", None, True)])
+def test_epss_alto_sozinho_exige_gravidade_media(sev, cvss, vira):
+    l = {**linha(sev=sev), "CvssScore": cvss}
+    r = rodar([l], epss=Resultado({"CVE-2099-1": 0.32}))
+    assert [c["prioridade"] for c in r["chamados"]] == (["P1"] if vira else [])
+    assert any("gravidade baixa" in a for a in r["avisos"]) is not vira
+    # No KEV, a gravidade baixa não segura.
+    assert rodar([l], kev=Resultado({"CVE-2099-1": {"ransomware": False}}))["chamados"][0]["prioridade"] == "P1"
 
 
 def test_kev_fora_do_ar_marca_incompleto_e_nao_descarta_em_silencio():
@@ -329,9 +343,10 @@ def relatorio_xml(tmp_path, *resultados, estado="Done", hosts=("192.0.2.10",)):
     return f
 
 
-def rodar_openvas(caminho, anteriores=(), **cfg):
+def rodar_openvas(caminho, anteriores=(), kev=(), epss=0.01, **cfg):
     linhas, avisos, ativos, notas, varridas = openvas.ler(caminho, {**CFG_OV, **cfg})
-    fontes = {"kev": Resultado(), "epss": Resultado({l["CveId"]: 0.01 for l in linhas}), "ssvc": Resultado(),
+    fontes = {"kev": Resultado({c: {"ransomware": False} for c in kev}), "ssvc": Resultado(),
+              "epss": Resultado(situacao="indisponivel") if epss is None else Resultado({l["CveId"]: epss for l in linhas}),
               "opencti": Resultado(situacao="desligada")}
     r = executar(linhas, avisos, ativos, notas, lambda f, c: fontes[f], CFG, list(anteriores), AGORA, "openvas", varridas)
     jsonschema.validate(r, SCHEMA)
@@ -349,8 +364,27 @@ def test_openvas_junta_testes_do_mesmo_produto(tmp_path):
 
 def test_openvas_nao_esconde_o_que_ficou_de_fora(tmp_path):
     r = rodar_openvas(relatorio_xml(tmp_path, resultado_xml(cves=()), resultado_xml(qod="30"), resultado_xml(nota="0.0")))
-    assert r["resumo"]["achados"] == 0
-    assert any("sem CVE" in a for a in r["avisos"]) and any("QoD" in a for a in r["avisos"])
+    assert r["chamados"] == []
+    assert any("sem CVE" in a for a in r["avisos"]) and any("baixa confiança" in a for a in r["avisos"])
+
+
+@pytest.mark.parametrize("sinais", [dict(kev=["CVE-2099-1"]), dict(epss=0.5), dict(epss=None)])
+def test_openvas_confianca_baixa_nao_esconde_falha_explorada(tmp_path, sinais):
+    c, = rodar_openvas(relatorio_xml(tmp_path, resultado_xml(qod="30")), **sinais)["chamados"]
+    assert "confirmar" in c["etiquetas"] and c["passos"][0].startswith("Confirmar a versão")
+    assert any("baixa confiança" in m for m in c["motivos"])
+
+
+def test_openvas_outro_teste_confirma_a_deteccao(tmp_path):
+    c, = rodar_openvas(relatorio_xml(tmp_path, resultado_xml(qod="30"), resultado_xml(qod="99")), kev=["CVE-2099-1"])["chamados"]
+    assert "confirmar" not in c["etiquetas"]
+
+
+def test_openvas_avisa_quando_o_gvmd_omite_os_cves(tmp_path):
+    f = relatorio_xml(tmp_path, resultado_xml(cves=()))
+    f.write_text(f.read_text().replace('type="url"', 'type="dfn-cert"'))
+    r = rodar_openvas(f)
+    assert not r["coleta_completa"] and any("gvmd" in a for a in r["avisos"])
 
 
 def test_openvas_sem_informar_exposicao_fica_incompleto(tmp_path):

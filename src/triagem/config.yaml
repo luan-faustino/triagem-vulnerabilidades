@@ -7,7 +7,7 @@ prioridades:
   regras:
     - {prioridade: P0, todos: [kev], algum: [epss_alto, exposto, caminho_critico, ransomware]}
     - {prioridade: P1, todos: [kev]}
-    - {prioridade: P1, todos: [epss_alto]}
+    - {prioridade: P1, todos: [epss_alto, severidade_relevante]}   # média ou maior
     - {prioridade: P1, todos: [exploit_publico], algum: [exposto, caminho_critico]}
     - {prioridade: P2, todos: [severidade_critica]}
 

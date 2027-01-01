@@ -2,7 +2,7 @@
 
 Lê vulnerabilidades do Trivy (imagens de contêiner), do OpenVAS (relatório XML) ou do Microsoft Defender (Microsoft Graph), agrupa por correção, classifica em P0, P1 ou P2 e gera um JSON pronto para virar chamado.
 
-> **Estado atual:** o leitor do Trivy já rodou com varreduras reais. O do OpenVAS foi testado só com relatórios fictícios. O conector do OpenCTI foi validado pela API em uma instância 7.261215, com dados fictícios. As consultas KQL do Defender ainda **não** foram validadas em um ambiente real: rode `triagem check` antes de confiar no resultado.
+> **Estado atual:** os leitores do Trivy e do OpenVAS já rodaram com varreduras reais. O conector do OpenCTI foi validado pela API em uma instância 7.261215, com dados fictícios. A integração com o Microsoft Defender está em desenvolvimento: rode `triagem check` no seu ambiente antes de usar.
 
 ## Testar sem tenant
 
@@ -21,12 +21,14 @@ A conta é feita por CVE e máquina. Depois, cada correção recebe a prioridade
 | Prioridade | Quando | Prazo |
 |---|---|---|
 | P0 | Está no KEV e tem EPSS de 10% ou mais, ou a máquina está exposta à internet, tem caminho até um ativo crítico ou a falha é usada em ransomware | 3 dias |
-| P1 | Está no KEV sem as condições acima, ou tem EPSS de 10% ou mais, ou tem exploit público em máquina exposta ou com caminho até ativo crítico | 14 dias |
+| P1 | Está no KEV sem as condições acima, ou tem EPSS de 10% ou mais com gravidade média ou maior, ou tem exploit público em máquina exposta ou com caminho até ativo crítico | 14 dias |
 | P2 | Demais críticas | 30 dias |
 
 São valores iniciais, não um padrão oficial. Para mudar, copie `config.example.yaml` para `config.yaml`. As regras completas estão em `src/triagem/config.yaml`.
 
 Se uma fonte falhar, o sinal fica como desconhecido e o chamado sai com `dados_incompletos: true`. Falha de consulta não conta como risco baixo.
+
+EPSS alto sozinho não abre chamado para falha de gravidade baixa (CVSS abaixo de 4). Ela aparece na contagem dos avisos. Se a falha estiver no KEV, a gravidade não segura a prioridade.
 
 ## Usar com o OpenVAS
 
@@ -36,7 +38,9 @@ Se uma fonte falhar, o sinal fica como desconhecido e o chamado sai com `dados_i
 
 Varra somente máquinas suas ou com autorização por escrito.
 
-- Resultados sem CVE e com confiança (QoD) abaixo de 70% ficam fora, e a ferramenta avisa quantos foram.
+- Resultados sem CVE ficam fora, e a ferramenta avisa quantos foram.
+- Detecção com confiança (QoD) abaixo de 70% só fica fora se o CVE não estiver no KEV nem tiver EPSS alto. Se estiver, o chamado sai com a etiqueta `confirmar` e pede para checar a versão antes de corrigir.
+- Se o relatório vier sem nenhum CVE logo depois da primeira carga da base, reinicie o `gvmd` e exporte de novo.
 - O OpenVAS dá uma nota por teste. Quando um teste cobre vários CVEs, todos recebem essa nota.
 - Um chamado só vira `resolvido` se as máquinas dele foram varridas de novo até o fim.
 
@@ -112,7 +116,7 @@ uv run triagem exportar saida/chamados-trivy.json --modelo servicenow
 
 | Modelo | O que foi verificado |
 |---|---|
-| GLPI | Testado pela API em instalações limpas do 12.0.3 e do 10.0.28, com os dados fictícios: cria, atualiza e comenta sem duplicar. A aparência na tela não foi conferida. |
+| GLPI | Testado pela API em instalações limpas do 12.0.3 e do 10.0.28, com os dados fictícios: cria, atualiza e comenta sem duplicar. A tela foi conferida no 12.0.3. |
 | Jira | Campos conferidos na especificação oficial. **Não testado em um Jira real.** |
 | ServiceNow | Campos conferidos só em fontes da comunidade. **Não testado em uma instância real.** |
 

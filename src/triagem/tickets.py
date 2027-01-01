@@ -63,8 +63,13 @@ def montar(chave, itens, contexto, cfg, hoje):
     faltando = sorted({f for i in itens for f in i["faltando"]})
     correcao = topo["correcao"] or topo["correcao_id"]
     passos, validar = _orientacao(contexto["origem"], correcao, lista_cves)
+    if incertos := sorted({i["cve"] for i in itens if i["confianca_baixa"]}):
+        passos.insert(0, "Confirmar a versão instalada antes de corrigir: a detecção tem confiança baixa e pode ser alarme falso.")
+        motivos.append(f"detecção de baixa confiança, a confirmar: {', '.join(incertos[:3])}"
+                       + (f" e mais {len(incertos) - 3}" if len(incertos) > 3 else ""))
     etiquetas = [prioridade.lower(), *(n for s, n in ETIQUETAS.items() if any(i["sinais"][s] for i in itens)),
-                 *([] if correcao else ["sem-correcao"]), *(["dados-incompletos"] if faltando else [])]
+                 *([] if correcao else ["sem-correcao"]), *(["dados-incompletos"] if faltando else []),
+                 *(["confirmar"] if incertos else [])]
     curto = _nome_imagem(produto) if contexto["origem"] == "trivy" else produto
     t = {
         "chave": chave, "situacao": "novo", "acao": "criar", "origens": [contexto["origem"]], "prioridade": prioridade,

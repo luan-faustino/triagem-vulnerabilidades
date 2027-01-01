@@ -20,6 +20,7 @@ def normalizar(linha):
         "correcao": linha.get("RecommendedSecurityUpdate") or None,
         "correcao_id": linha.get("RecommendedSecurityUpdateId") or None,
         "pacotes": linha.get("Pacotes") or [], "baixa_sem_correcao": linha.get("BaixaSemCorrecao", False),
+        "confianca_baixa": linha.get("ConfiancaBaixa", False),
         "cvss": _numero(linha.get("CvssScore")),
         "exploit": None if exploit is None else str(exploit).lower() in ("true", "1"),
     }
