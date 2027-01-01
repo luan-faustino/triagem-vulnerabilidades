@@ -72,7 +72,7 @@ def montar(chave, itens, contexto, cfg, hoje):
                  *(["confirmar"] if incertos else [])]
     curto = _nome_imagem(produto) if contexto["origem"] == "trivy" else produto
     t = {
-        "chave": chave, "situacao": "novo", "acao": "criar", "origens": [contexto["origem"]], "prioridade": prioridade,
+        "chave": chave, "situacao": "novo", "acao": "criar", "entregue": False, "origens": [contexto["origem"]], "prioridade": prioridade,
         "titulo": (f"[{prioridade}] " + (f"Atualizar {curto}" if correcao else f"Avaliar mitigação em {curto}"))[:255],
         "descricao": "", "passos": passos, "como_validar": validar, "etiquetas": etiquetas,
         "equipe": _equipe(topo, cfg["equipes"]), "detectado_em": hoje.isoformat(),
@@ -125,22 +125,32 @@ def _descrever(t):
         f"Como validar: {t['como_validar']}", "", f"Identificador: {t['chave']}"])
 
 
-def _impressao(t):
+def impressao(t):
     # Só o que muda o trabalho de quem corrige; oscilação de EPSS não reabre o chamado.
     base = [t["prioridade"], t["correcao"], sorted(c["id"] for c in t["cves"]),
             sorted((m["id"], m["prioridade"]) for m in t["maquinas"])]
     return hashlib.sha256(json.dumps(base, sort_keys=True).encode()).hexdigest()
 
 
+def pendente(t):
+    """A ação deste chamado ainda não chegou à ferramenta. Arquivo antigo, sem o campo, conta como entregue."""
+    return t.get("entregue") is False
+
+
 def comparar(atuais, anteriores, chaves_coletadas, coleta_completa, fontes_completas, prazos, hoje,
              varridas=None):
-    antes = {t["chave"]: t for t in anteriores if t["situacao"] not in ENCERRADOS}
+    antes = {t["chave"]: t for t in anteriores if t["situacao"] not in ENCERRADOS or pendente(t)}
     for t in atuais:
-        if velho := antes.pop(t["chave"], None):
+        velho, acao = antes.pop(t["chave"], None), None
+        if velho and velho["situacao"] not in ENCERRADOS:
             t["detectado_em"] = velho["detectado_em"]
             if velho["prioridade"] == t["prioridade"]:
                 t["prioridade_desde"] = velho["prioridade_desde"]
-            t["situacao"] = "sem_mudanca" if _impressao(velho) == _impressao(t) else "alterado"
+            t["situacao"] = "sem_mudanca" if impressao(velho) == impressao(t) else "alterado"
+            # O que não foi enviado continua valendo: quem nunca foi criado ainda precisa ser criado.
+            if pendente(velho) and (velho["acao"] == "criar" or t["situacao"] == "sem_mudanca"):
+                acao = velho["acao"]
+        t["acao"] = acao or ACOES[t["situacao"]]
         t["prazo"] = (date.fromisoformat(t["prioridade_desde"]) + timedelta(days=prazos[t["prioridade"]])).isoformat()
     for t in antes.values():
         if t["chave"] in chaves_coletadas:
@@ -149,11 +159,15 @@ def comparar(atuais, anteriores, chaves_coletadas, coleta_completa, fontes_compl
             # Máquina que não foi varrida desta vez não prova que a falha sumiu.
             coberto = varridas is None or all(m["id"] in varridas for m in t["maquinas"])
             situacao = "resolvido" if coleta_completa and coberto else "nao_confirmado"
+        acao = ACOES[situacao]
+        if situacao == "nao_confirmado" and pendente(t):
+            acao = t["acao"]
+            situacao = t["situacao"] if t["situacao"] in ENCERRADOS else situacao
         # Chamados gravados no formato 1.0 não têm estes campos.
         antigos = {"origens": [], "passos": [], "como_validar": "", "etiquetas": []}
-        atuais.append({**antigos, **t, "situacao": situacao})
+        atuais.append({**antigos, **t, "situacao": situacao, "acao": acao})
     for t in atuais:
-        t["acao"] = ACOES[t["situacao"]]
+        t["entregue"] = t["acao"] == "nenhuma"
     return sorted(atuais, key=lambda t: (t["situacao"] in ENCERRADOS, ORDEM[t["prioridade"]], _peso_exploracao(t),
                                          min((_peso_ssvc(c["ssvc"] or {}) for c in t["cves"]), default=0),
                                          -len(t["maquinas"]), t["titulo"]))

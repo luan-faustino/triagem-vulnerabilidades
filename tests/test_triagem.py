@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
@@ -14,12 +15,13 @@ from triagem.exportar import carregar_modelo, exportar
 from triagem.pipeline import executar
 from triagem.priority import classificar, validar_regras
 
-CFG = cli.carregar_config("nao-existe.yaml")
+PADRAO = str(Path(__file__).with_name("padrao.yaml"))
+CFG = cli.carregar_config(PADRAO)
 REGRAS = CFG["prioridades"]["regras"]
 AGORA = datetime(2027, 1, 4, 9, tzinfo=timezone.utc)
 SCHEMA = json.loads((Path(__file__).parents[1] / "schema/chamados.schema.json").read_text(encoding="utf-8"))
 NADA = dict(kev=False, ransomware=False, epss_alto=False, exposto=False, caminho_critico=False,
-            exploit_publico=False, severidade_critica=False, severidade_relevante=True)
+            exploit_publico=False, severidade_critica=False, severidade_alta=False, severidade_relevante=True)
 
 
 def linha(cve="CVE-2099-1", maquina="m1", sev="Critical", correcao="FIX-1", exploit=False, produto="app"):
@@ -304,7 +306,7 @@ def test_opencti_da_contexto_sem_mudar_a_prioridade():
 
 # --- Linha de comando ---
 def test_demo_de_ponta_a_ponta(tmp_path, capsys):
-    args = ["demo", "--saida", str(tmp_path), "--config", "nao-existe.yaml"]
+    args = ["demo", "--saida", str(tmp_path), "--config", PADRAO]
     assert cli.main(args) == 0 and cli.main(args) == 0
     r = json.loads((tmp_path / "chamados-demo.json").read_text(encoding="utf-8"))
     jsonschema.validate(r, SCHEMA)
@@ -526,6 +528,8 @@ def test_exportar_so_o_que_mudou(tmp_path):
     um = relatorio_trivy(tmp_path)
     dois = rodar_trivy(pasta_trivy(tmp_path, [vuln(), vuln("CVE-2099-2", pacote="<b>x", corrigido="")]), um["chamados"])
     modelo = carregar_modelo("glpi")
+    assert len(exportar(dois, modelo, {})[0]) == 2, "sem confirmar, continua pendente"
+    dois["chamados"] = entregar(rodar_trivy(tmp_path, entregar(um)))
     assert exportar(dois, modelo, {}) == ([], 2) and len(exportar(dois, modelo, {}, todos=True)[0]) == 2
     fim, _ = exportar(rodar_trivy(pasta_trivy(tmp_path, []), um["chamados"]), modelo, {})
     assert {i["acao"] for i in fim} == {"encerrar"} and not any("corpo" in i for i in fim)
@@ -555,3 +559,121 @@ def test_nome_curto_da_imagem(ref, curto):
 def test_titulo_do_openvas_mantem_a_barra(tmp_path):
     x = relatorio_xml(tmp_path, resultado_xml(cpe="").replace("Exemplo RCE", "TCP/IP Exemplo"))
     assert rodar_openvas(x)["chamados"][0]["titulo"].endswith("TCP/IP Exemplo")
+
+
+def acoes(r):
+    return [(c["situacao"], c["acao"]) for c in r["chamados"]]
+
+
+def entregar(r):
+    return [{**c, "entregue": True} for c in r["chamados"]]
+
+
+def test_acao_nao_enviada_continua_pendente():
+    um = rodar([linha()])
+    dois = rodar([linha()], um["chamados"])
+    assert acoes(dois) == [("sem_mudanca", "criar")] and "não foram confirmados" in " ".join(dois["avisos"])
+    assert acoes(rodar([linha(), linha(maquina="m2")], dois["chamados"])) == [("alterado", "criar")]
+    mudou = rodar([linha(), linha(maquina="m2")], entregar(dois))
+    de_novo = rodar([linha(), linha(maquina="m2")], mudou["chamados"])
+    assert acoes(de_novo) == [("sem_mudanca", "atualizar")]
+    fim = rodar([linha(), linha(maquina="m2")], entregar(de_novo))
+    assert acoes(fim) == [("sem_mudanca", "nenhuma")] and fim["avisos"] == []
+
+
+def test_encerramento_nao_enviado_continua_pendente():
+    resolvido = rodar([], entregar(rodar([linha()])))
+    repetido = rodar([], resolvido["chamados"], avisos=["coleta parcial"])
+    assert acoes(resolvido) == acoes(repetido) == [("resolvido", "encerrar")]
+    assert rodar([], entregar(repetido))["chamados"] == []
+    volta = rodar([linha()], repetido["chamados"])
+    assert acoes(volta) == [("novo", "criar")]
+
+
+def test_coleta_parcial_nao_perde_a_criacao_pendente():
+    parcial = rodar([], rodar([linha()])["chamados"], avisos=["coleta parcial"])
+    assert acoes(parcial) == [("nao_confirmado", "criar")]
+    assert acoes(rodar([linha()], parcial["chamados"])) == [("sem_mudanca", "criar")]
+
+
+def test_arquivo_sem_o_campo_entregue_conta_como_enviado():
+    antigos = [{k: v for k, v in c.items() if k != "entregue"} for c in rodar([linha()])["chamados"]]
+    assert acoes(rodar([linha()], antigos)) == [("sem_mudanca", "nenhuma")]
+
+
+def test_confirmar(tmp_path, capsys):
+    arquivo = tmp_path / "chamados-demo.json"
+    cli.main(["demo", "--saida", str(tmp_path), "--config", PADRAO])
+    assert cli.main(["confirmar", str(arquivo)]) == 0 and "4 chamado" in capsys.readouterr().out
+    velho = json.loads(arquivo.read_text(encoding="utf-8"))
+    arquivo.write_text(json.dumps({**velho, "gerado_em": "outro"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="mudou durante o envio"):
+        cli.confirmar(arquivo, velho, set())
+
+
+def test_conta_o_que_ficou_fora_das_regras():
+    r = rodar([linha("CVE-2099-1", sev="High"), linha("CVE-2099-1", "m2", sev="Medium"), linha("CVE-2099-2", sev="Medium"),
+               linha("CVE-2099-3")])
+    assert r["resumo"]["fora_das_regras"] == {"alta": 1, "média": 1}
+    assert "2 CVE(s) foram avaliados" in r["avisos"][0]
+
+
+def test_regra_propria_para_severidade_alta():
+    regras = [{"prioridade": "P2", "todos": ["severidade_alta", "exposto"]}]
+    validar_regras(regras)
+    assert classificar({**NADA, "severidade_alta": True, "exposto": True}, regras)[0] == "P2"
+
+
+def test_nota_antiga_do_epss_vence_mesmo_com_cve_novo(tmp_path):
+    cache, hora = Cache(tmp_path, 12), 3600
+    salvo = tmp_path / "epss.json"
+    salvo.write_text(json.dumps({"em": time.time() - 11 * hora, "dados": {"CVE-1": 0.01}}))
+    responder = lambda r: httpx.Response(200, json={"data": [{"cve": c, "epss": "0.9"} for c in r.url.params["cve"].split(",")]})
+    assert epss.buscar(["CVE-1", "CVE-2"], cliente(responder), cache).dados == {"CVE-1": 0.01, "CVE-2": 0.9}
+    guardado = json.loads(salvo.read_text())
+    assert time.time() - guardado["em"] > 10 * hora
+    salvo.write_text(json.dumps({**guardado, "em": guardado["em"] - 2 * hora}))
+    assert epss.buscar(["CVE-1"], cliente(responder), cache).dados == {"CVE-1": 0.9}
+
+
+@pytest.mark.parametrize("texto, erro", [("trivy:\n", None), ("", None), ("trivi: {}", "trivi"), ("trivy: 3", "trivy"),
+                                         ("- a", "nome: valor"), ("a: [", "Erro")])
+def test_configuracao_errada_e_explicada(tmp_path, capsys, texto, erro):
+    (tmp_path / "c.yaml").write_text(texto, encoding="utf-8")
+    assert cli.main(["demo", "--saida", str(tmp_path), "--config", str(tmp_path / "c.yaml")]) == (1 if erro else 0)
+    assert erro is None or erro in capsys.readouterr().err
+
+
+def test_configuracao_inexistente_avisa(tmp_path, capsys):
+    assert cli.main(["demo", "--saida", str(tmp_path), "--config", str(tmp_path / "x.yaml")]) == 1
+    assert "não encontrado" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("texto, erro", [
+    ("", "vazio"), ("campos: {a: b}", "falta 'criar'"), ("campos: 3\ncriar: x\nbuscar: x\nprioridades: {P0: {}}", "'campos'"),
+    ("campos: {a: b}\ncriar: x\nbuscar: x\nprioridades: {P0: {u: 1}, P1: {u: 1}}", "falta 'P2'"),
+    ("campos: {a: b}\ncriar: x\nbuscar: x\nprioridades: {P0: {u: 1}, P1: {u: 1}, P2: {u: 1}}\nlimites: {z: 1}", "cita 'z'")])
+def test_modelo_errado_e_explicado(tmp_path, texto, erro):
+    (tmp_path / "m.yaml").write_text(texto, encoding="utf-8")
+    with pytest.raises(ValueError, match=erro):
+        carregar_modelo(str(tmp_path / "m.yaml"))
+
+
+@pytest.mark.parametrize("comando", ["enviar", "exportar", "confirmar"])
+def test_json_que_nao_e_da_triagem(tmp_path, capsys, comando):
+    (tmp_path / "x.json").write_text("{}")
+    assert cli.main([comando, str(tmp_path / "x.json"), "--modelo", "glpi"]) == 1
+    assert "não é um resultado da triagem" in capsys.readouterr().err
+
+
+def test_exemplo_do_guia_funciona(tmp_path):
+    guia = (Path(__file__).parents[1] / "docs/adaptar-json.md").read_text(encoding="utf-8")
+    modelo = tmp_path / "minha-ferramenta.yaml"
+    modelo.write_text(guia.split("```yaml\n")[1].split("```")[0], encoding="utf-8")
+    cli.main(["demo", "--saida", str(tmp_path), "--config", PADRAO])
+    arquivo = str(tmp_path / "chamados-demo.json")
+    assert cli.main(["exportar", arquivo, "--modelo", str(modelo), "--saida", str(tmp_path), "--var", "fila=Redes"]) == 0
+    itens = json.loads((tmp_path / "chamados-demo-minha-ferramenta.json").read_text(encoding="utf-8"))
+    mostrado = json.loads(guia.split("```json\n")[1].split("```")[0])
+    assert len(itens) == 4 and itens[0].keys() == mostrado.keys() and itens[0]["corpo"].keys() == mostrado["corpo"].keys()
+    assert itens[0]["corpo"]["fila"] == "Redes" and "vulnerabilidade" in itens[0]["corpo"]["marcadores"]

@@ -31,7 +31,7 @@ def buscar(cves, http, cache):
     if not dados and falhas:
         return Resultado(situacao="indisponivel", aviso="EPSS indisponível.")
     if dados.keys() - salvo.keys():
-        cache.gravar("epss", {**salvo, **dados})
+        cache.somar("epss", dados)
     if falhas:
         return Resultado(dados, "parcial", f"EPSS falhou em {falhas} lote(s).")
     return Resultado(dados)

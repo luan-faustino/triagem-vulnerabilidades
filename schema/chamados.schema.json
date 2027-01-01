@@ -170,6 +170,14 @@
         "P2": {
           "type": "integer",
           "minimum": 0
+        },
+        "fora_das_regras": {
+          "type": "object",
+          "description": "CVEs avaliados que não entraram em nenhuma regra, por gravidade.",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
         }
       },
       "additionalProperties": false
@@ -440,6 +448,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "entregue": {
+            "type": "boolean",
+            "description": "false: a ação ainda não foi confirmada na ferramenta de chamados e continua valendo na próxima triagem."
           }
         },
         "additionalProperties": false

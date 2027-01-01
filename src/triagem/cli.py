@@ -15,18 +15,33 @@ from .graph import ErroGraph, Graph, credencial_do_ambiente
 from .openvas import ler as ler_openvas
 from .trivy import ler as ler_trivy
 from .pipeline import executar
+from .tickets import pendente
 
 
 def carregar_config(caminho):
-    def juntar(base, novo):
-        for k, v in (novo or {}).items():
-            base[k] = juntar(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+    def juntar(base, novo, onde=""):
+        for k, v in novo.items():
+            if not isinstance(base.get(k), dict):
+                base[k] = v
+            elif isinstance(v, dict):
+                juntar(base[k], v, f"{onde}{k}.")
+            elif v is not None:   # seção vazia fica com o padrão
+                raise ValueError(f"{caminho}: '{onde}{k}' precisa ter itens no formato nome: valor.")
         return base
 
     cfg = yaml.safe_load(files("triagem").joinpath("config.yaml").read_text(encoding="utf-8"))
-    if Path(caminho).exists():
-        juntar(cfg, yaml.safe_load(Path(caminho).read_text(encoding="utf-8")))
-    return cfg
+    if caminho is None:
+        caminho = "config.yaml"
+        if not Path(caminho).exists():
+            return cfg
+    elif not Path(caminho).is_file():
+        raise ValueError(f"Arquivo de configuração não encontrado: {caminho}")
+    meu = yaml.safe_load(Path(caminho).read_text(encoding="utf-8")) or {}
+    if not isinstance(meu, dict):
+        raise ValueError(f"{caminho} precisa ter itens no formato nome: valor.")
+    if desconhecidas := [str(k) for k in meu if k not in cfg]:
+        raise ValueError(f"{caminho}: seção desconhecida: {', '.join(desconhecidas)}. Use {', '.join(cfg)}.")
+    return juntar(cfg, meu)
 
 
 def ler_anteriores(caminho):
@@ -117,11 +132,38 @@ def buscador(cfg):
     return buscar
 
 
+def confirmar(caminho, relatorio, chaves):
+    """Anota o que já chegou à ferramenta, para a próxima triagem não repetir a ação."""
+    atual = json.loads(caminho.read_text(encoding="utf-8"))
+    if atual["gerado_em"] != relatorio["gerado_em"]:
+        raise ValueError(f"{caminho} mudou durante o envio, então nada foi confirmado. Rode o envio de novo.")
+    for c in atual["chamados"]:
+        if c["chave"] in chaves:
+            c["entregue"] = True
+    gravar(caminho, atual)
+
+
+def ler_relatorio(caminho):
+    relatorio = json.loads(Path(caminho).read_text(encoding="utf-8"))
+    if not isinstance(relatorio, dict) or "chamados" not in relatorio:
+        raise ValueError(f"{caminho} não é um resultado da triagem. Use o JSON que ela grava na pasta saida.")
+    return relatorio
+
+
+def comando_confirmar(args):
+    if not args.arquivo:
+        raise ValueError("Use: triagem confirmar saida/chamados.json")
+    relatorio = ler_relatorio(args.arquivo)
+    chaves = {c["chave"] for c in relatorio["chamados"] if pendente(c)}
+    confirmar(Path(args.arquivo), relatorio, chaves)
+    print(f"{len(chaves)} chamado(s) confirmados como entregues.")
+
+
 def comando_exportar(args):
     if not args.arquivo or not args.modelo:
         raise ValueError("Use: triagem exportar saida/chamados.json --modelo glpi")
     origem = Path(args.arquivo)
-    relatorio = json.loads(origem.read_text(encoding="utf-8"))
+    relatorio = ler_relatorio(origem)
     if errados := [v for v in args.var if "=" not in v]:
         raise ValueError(f"Escreva as variáveis como nome=valor: {', '.join(errados)}")
     itens, parados = exportar(relatorio, carregar_modelo(args.modelo), dict(v.split("=", 1) for v in args.var), args.todos)
@@ -129,21 +171,25 @@ def comando_exportar(args):
     gravar(caminho, itens)
     print(f"{len(itens)} chamado(s) prontos para {Path(args.modelo).stem}. Nada foi enviado.")
     if parados:
-        print(f"{parados} sem mudança ficaram de fora. Na primeira carga, use --todos.")
+        print(f"{parados} sem mudança ficaram de fora. Para incluir, use --todos.")
     print(f"Arquivo: {caminho}")
+    if itens:
+        print(f"Depois de importar, rode: triagem confirmar {args.arquivo}")
 
 
 def comando_enviar(args):
     if not args.arquivo:
         raise ValueError("Use: triagem enviar saida/chamados.json")
-    relatorio = json.loads(Path(args.arquivo).read_text(encoding="utf-8"))
+    relatorio = ler_relatorio(args.arquivo)
     titulos = {c["chave"]: c["titulo"] for c in relatorio["chamados"]}
     with do_ambiente() as glpi:
         resultado = enviar(relatorio, carregar_modelo(args.modelo or "glpi"), glpi, args.gravar, args.todos)
     for chave, feito, numero, detalhe in resultado:
         print(f"{feito:<10} {'#' + str(numero) if numero else '-':<7} {titulos[chave]}" + (f" ({detalhe})" if detalhe else ""))
+    if args.gravar:
+        confirmar(Path(args.arquivo), relatorio, {chave for chave, feito, *_ in resultado if feito != "erro"})
     if not resultado:
-        print("Nada a enviar. Na primeira carga, use --todos.")
+        print("Nada a enviar: tudo já foi confirmado. Para conferir todos com o GLPI, use --todos.")
     print("Gravado no GLPI." if args.gravar else "Simulação: nada foi gravado. Para gravar, use --gravar.")
     return 1 if any(r[1] == "erro" for r in resultado) else 0
 
@@ -172,9 +218,9 @@ def comando_check(args):
 def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="triagem", description=__import__("triagem.pipeline", fromlist=["x"]).__doc__)
-    p.add_argument("comando", choices=["demo", "check", "run", *LEITORES, "exportar", "enviar"])
+    p.add_argument("comando", choices=["demo", "check", "run", *LEITORES, "exportar", "enviar", "confirmar"])
     p.add_argument("arquivo", nargs="?", help="relatório XML do openvas, pasta do trivy ou JSON a exportar ou enviar")
-    p.add_argument("--config", default="config.yaml")
+    p.add_argument("--config", help="arquivo de configuração; sem isto, usa config.yaml se existir")
     p.add_argument("--saida", default="saida")
     p.add_argument("--modelo", help="exportar: glpi, jira, servicenow ou um arquivo .yaml seu")
     p.add_argument("--var", action="append", default=[], help="exportar: variável do modelo, como projeto=SEC")
@@ -183,9 +229,9 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         return {"demo": comando_demo, "check": comando_check, "run": comando_run, "exportar": comando_exportar,
-                "enviar": comando_enviar,
+                "enviar": comando_enviar, "confirmar": comando_confirmar,
                 **dict.fromkeys(LEITORES, comando_arquivo)}[args.comando](args) or 0
-    except (ErroGraph, ErroGlpi, ValueError, OSError) as e:
+    except (ErroGraph, ErroGlpi, ValueError, OSError, yaml.YAMLError) as e:
         print(f"Erro: {e}", file=sys.stderr)
         return 1
 

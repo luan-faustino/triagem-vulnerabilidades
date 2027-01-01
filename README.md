@@ -4,6 +4,8 @@ Lê vulnerabilidades do Trivy (imagens de contêiner), do OpenVAS (relatório XM
 
 > **Estado atual:** os leitores do Trivy e do OpenVAS já rodaram com varreduras reais. O conector do OpenCTI foi validado pela API em uma instância 7.261215, com dados fictícios. A integração com o Microsoft Defender está em desenvolvimento: rode `triagem check` no seu ambiente antes de usar.
 
+Quer usar com a sua ferramenta de chamados? Veja [como adaptar o JSON](docs/adaptar-json.md).
+
 ## Testar sem tenant
 
 Requer [uv](https://docs.astral.sh/uv/).
@@ -25,6 +27,8 @@ A conta é feita por CVE e máquina. Depois, cada correção recebe a prioridade
 | P2 | Demais críticas | 30 dias |
 
 São valores iniciais, não um padrão oficial. Para mudar, copie `config.example.yaml` para `config.yaml`. As regras completas estão em `src/triagem/config.yaml`.
+
+Falha de gravidade alta sem sinal de exploração não abre chamado. O resultado mostra quantas ficaram de fora, por gravidade. Para incluir, copie as regras para o seu `config.yaml` e acrescente, por exemplo, `{prioridade: P2, todos: [severidade_alta, exposto]}`.
 
 Se uma fonte falhar, o sinal fica como desconhecido e o chamado sai com `dados_incompletos: true`. Falha de consulta não conta como risco baixo.
 
@@ -56,7 +60,7 @@ varredura/
 
 `docker inspect --format '{{.Image}} {{.Config.Image}} {{.Name}}'` gera cada linha de `containers.txt`, e `trivy image --scanners vuln --format json` gera os relatórios. Depois rode `uv run triagem trivy varredura`.
 
-- Sai um chamado por imagem, porque a correção é atualizar a imagem. Cada CVE lista os pacotes afetados.
+- Sai um chamado por imagem para o que tem correção, porque o trabalho é atualizar a imagem. Falhas sem correção vão para outro chamado da mesma imagem, para avaliar mitigação. Cada CVE lista os pacotes afetados.
 - Haver pacote corrigido não garante que o fabricante já publicou uma imagem com ele.
 - Achados em cabeçalhos do kernel são ignorados, porque o contêiner usa o kernel do servidor.
 
@@ -98,6 +102,8 @@ O formato está em `schema/chamados.schema.json`. Cada chamado tem uma `chave` f
 | `revisar` | Ainda existe, mas saiu das regras | `despriorizado` |
 | `nenhuma` | Igual à última vez, ou faltaram dados para decidir | `sem_mudanca`, `nao_confirmado` |
 
+Se uma ação não foi enviada, ela continua valendo na próxima triagem, com `entregue: false`. O `enviar --gravar` confirma sozinho. Se você usa outra ferramenta, rode `uv run triagem confirmar saida/chamados-trivy.json` depois de importar.
+
 Cada chamado também traz `titulo`, `descricao` completa, `passos`, `como_validar`, `etiquetas`, `prazo` e `origens`.
 
 ## Levar para a ferramenta de chamados
@@ -109,10 +115,10 @@ uv run triagem exportar saida/chamados-trivy.json --modelo servicenow
 ```
 
 - O arquivo sai com o corpo pronto para a API. **`exportar` não envia nada.**
-- Use `--todos` na primeira carga. Depois, exporte a cada triagem, sem essa opção, para levar só o que mudou.
+- Sai só o que ainda não foi confirmado. Use `--todos` para levar também o que não mudou.
 - Antes de criar, procure o chamado como indica `buscar_antes`. Se ele já existir, atualize em vez de criar.
 - `encerrar` e `revisar` levam só um comentário, porque o fluxo de encerramento muda em cada empresa.
-- Para ajustar campos ou usar outra ferramenta, copie um arquivo de `src/triagem/modelos/` e passe o caminho em `--modelo`.
+- Para usar outra ferramenta, crie um modelo em YAML. O [guia](docs/adaptar-json.md) tem um exemplo pronto.
 
 | Modelo | O que foi verificado |
 |---|---|
@@ -126,16 +132,17 @@ No GLPI, a API antiga (`apirest.php`) vem desligada. Ative em Configurar > Geral
 
 1. No GLPI, ative a API e gere o token de API em um usuário com permissão para criar chamados.
 2. Defina `GLPI_URL` e `GLPI_USER_TOKEN`. Se o cliente de API exigir, defina também `GLPI_APP_TOKEN`.
-3. Simule: `uv run triagem enviar saida/chamados-trivy.json --todos`. Ele consulta o GLPI e mostra o que faria, sem gravar.
+3. Simule: `uv run triagem enviar saida/chamados-trivy.json`. Ele consulta o GLPI e mostra o que faria, sem gravar.
 4. Grave: repita com `--gravar`.
 
 | `acao` | O que acontece no GLPI |
 |---|---|
-| `criar` | Abre o chamado. Se já houver um aberto com a mesma chave, não mexe nele. |
+| `criar` | Abre o chamado. Se já houver um aberto com a mesma chave, só atualiza se a informação mudou. |
 | `atualizar` | Muda título, urgência, impacto e prazo. A descrição nova vai como comentário, para não apagar o que alguém escreveu. |
 | `encerrar`, `revisar` | Só comenta. Quem encerra é a equipe. |
 
-- Enviar o mesmo arquivo de novo não duplica chamados nem comentários.
+- Enviar o mesmo arquivo de novo não duplica chamados nem comentários. O chamado guarda um `Registro` com o último estado enviado.
+- Para conferir todos os chamados com o GLPI, use `--todos`. Chamados criados por versões anteriores, sem esse `Registro`, recebem um comentário a mais na primeira vez.
 - Chamado encerrado por alguém não é reaberto. Se a falha foi resolvida e voltou, abre um novo.
 - Um erro em um chamado não impede os demais, e o comando termina com código 1.
 - O token só é enviado por `https`, ou por `http` dentro da rede local.

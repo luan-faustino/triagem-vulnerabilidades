@@ -4,6 +4,7 @@ import json
 import os
 import re
 import uuid
+from pathlib import Path
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from triagem.enviar import ErroGlpi, Glpi, endereco, enviar
 from triagem.exportar import carregar_modelo
 
 MODELO = carregar_modelo("glpi")
+PADRAO = str(Path(__file__).with_name("padrao.yaml"))
 
 
 class GlpiFalso:
@@ -38,13 +40,15 @@ class GlpiFalso:
             self.chamados[n] = {"status": 1, **corpo}
             return httpx.Response(201, json={"id": n})
         if caminho == "/ITILFollowup/":
-            self.comentarios.append(corpo)
+            self.comentarios.append({"id": len(self.comentarios) + 1, **corpo})
             return httpx.Response(201, json={"id": len(self.comentarios)})
         n = int(re.search(r"\d+", caminho)[0]) if re.search(r"\d+", caminho) else None
         if caminho.endswith("/ITILFollowup"):
             return httpx.Response(200, json=[c for c in self.comentarios if c["items_id"] == n])
         if r.method == "PUT":
             self.chamados[n].update(corpo)
+        elif n:
+            return httpx.Response(200, json=self.chamados[n])
         return httpx.Response(200, json=[{str(n): True}])
 
 
@@ -59,14 +63,14 @@ def abrir(falso, token="certo"):
 
 @pytest.fixture
 def relatorio(tmp_path):
-    cli.main(["demo", "--saida", str(tmp_path), "--config", "nao-existe.yaml"])
+    cli.main(["demo", "--saida", str(tmp_path), "--config", PADRAO])
     return json.loads((tmp_path / "chamados-demo.json").read_text(encoding="utf-8"))
 
 
-def com_acao(relatorio, acao, situacao, em="2099-01-02T00:00:00+00:00"):
+def com_acao(relatorio, acao, situacao, maquina="SRV-DEMO-98"):
     r = copy.deepcopy(relatorio)
-    r["gerado_em"] = em
     for c in r["chamados"]:
+        c["maquinas"].append({**c["maquinas"][0], "id": maquina, "nome": maquina})
         c["acao"], c["situacao"] = acao, situacao
     return r
 
@@ -94,8 +98,36 @@ def test_atualizar_preserva_a_descricao_e_comenta_uma_vez(relatorio, falso):
     assert passar(novo, falso, gravar=True)[0] == ("atualizar", 1)
     assert passar(novo, falso, gravar=True)[0] == ("ja_feito", 1)
     assert falso.chamados[1]["content"].endswith("nota da equipe") and len(falso.comentarios) == 4
-    passar(com_acao(relatorio, "atualizar", "alterado", "2099-02-02T00:00:00+00:00"), falso, gravar=True)
+    passar(com_acao(relatorio, "atualizar", "alterado", "SRV-DEMO-97"), falso, gravar=True)
     assert len(falso.comentarios) == 8
+    # Voltar a um estado que já passou pelo chamado também é novidade.
+    assert passar(novo, falso, gravar=True)[0] == ("atualizar", 1)
+
+
+def test_todos_recupera_atualizacao_que_nao_chegou(relatorio, falso):
+    passar(relatorio, falso, gravar=True)
+    perdido = com_acao(relatorio, "nenhuma", "sem_mudanca")
+    assert passar(perdido, falso, gravar=True) == []
+    assert passar(perdido, falso, gravar=True, todos=True) == [("atualizar", n) for n in (1, 2, 3, 4)]
+    assert passar(perdido, falso, gravar=True, todos=True) == [("ja_existe", n) for n in (1, 2, 3, 4)]
+
+
+def test_enviar_confirma_so_o_que_chegou(tmp_path, monkeypatch, falso):
+    arquivo = tmp_path / "chamados-demo.json"
+    ler = lambda: {c["chave"]: c for c in json.loads(arquivo.read_text(encoding="utf-8"))["chamados"]}
+    demo = lambda: cli.main(["demo", "--saida", str(tmp_path), "--config", PADRAO])
+    demo()
+    monkeypatch.setattr(cli, "do_ambiente", lambda: abrir(falso))
+    cli.main(["enviar", str(arquivo)])
+    assert not any(c["entregue"] for c in ler().values()), "simular não pode confirmar"
+    falso.falhar = falhou = list(ler())[1]
+    assert cli.main(["enviar", str(arquivo), "--gravar"]) == 1
+    demo()
+    assert {k for k, c in ler().items() if c["acao"] == "criar"} == {falhou}
+    falso.falhar = None
+    assert cli.main(["enviar", str(arquivo), "--gravar"]) == 0 and len(falso.chamados) == 4
+    demo()
+    assert {c["acao"] for c in ler().values()} == {"nenhuma"}
 
 
 @pytest.mark.parametrize("acao, situacao", [("encerrar", "resolvido"), ("revisar", "despriorizado")])
@@ -136,7 +168,7 @@ def test_token_nao_vai_aberto_pela_internet(url, ok):
 
 
 def test_comando_simula_por_padrao(tmp_path, monkeypatch, capsys, falso):
-    cli.main(["demo", "--saida", str(tmp_path), "--config", "nao-existe.yaml"])
+    cli.main(["demo", "--saida", str(tmp_path), "--config", PADRAO])
     monkeypatch.setattr(cli, "do_ambiente", lambda: abrir(falso))
     arquivo = str(tmp_path / "chamados-demo.json")
     assert cli.main(["enviar", arquivo]) == 0 and falso.escritas == 0
@@ -171,4 +203,5 @@ def test_ciclo_em_um_glpi_real(relatorio):
         g.atualizar(criados[0], {"status": 6})
     fim = etapa(com_acao(relatorio, "encerrar", "resolvido"), gravar=True)
     assert fim == [("pulado", None)] + [("comentar", n) for n in criados[1:]]
-    assert etapa(relatorio, gravar=True)[0][0] == "criar"
+    assert [f for f, _ in etapa(relatorio, gravar=True)] == ["criar", "atualizar", "atualizar", "atualizar"]
+    assert {f for f, _ in etapa(relatorio, gravar=True)} == {"ja_existe"}

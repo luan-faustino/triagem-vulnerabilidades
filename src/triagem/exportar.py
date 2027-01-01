@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from .tickets import impressao
+
 CAMPO = re.compile(r"\{(\w+)\}")
 
 
@@ -20,6 +22,28 @@ FORMATOS = {"texto": str, "html": lambda t: html.escape(t, quote=False).replace(
 
 def carregar_modelo(nome):
     """Aceita o nome de um modelo pronto (glpi, jira, servicenow) ou o caminho de um arquivo seu."""
+    return validar_modelo(_ler_modelo(nome), nome)
+
+
+def validar_modelo(m, nome):
+    """Aponta o que falta no modelo, em vez de quebrar no meio da exportação."""
+    if not isinstance(m, dict):
+        raise ValueError(f"Modelo {nome}: o arquivo está vazio ou não é uma lista de campos.")
+    erros = [f"falta '{c}'" for c in ("criar", "buscar", "prioridades", "campos") if not m.get(c)]
+    erros += [f"'{c}' precisa ter itens no formato nome: valor" for c in ("prioridades", "campos", "limites", "variaveis")
+              if m.get(c) and not isinstance(m[c], dict)]
+    if not erros:
+        erros += [f"falta '{p}' em 'prioridades', com pelo menos um campo" for p in ("P0", "P1", "P2")
+                  if not isinstance(m["prioridades"].get(p), dict)]
+        erros += [f"'limites' cita '{c}', que não está em 'campos'" for c in m.get("limites") or {} if c not in m["campos"]]
+    if m.get("descricao", "texto") not in FORMATOS:
+        erros.append(f"'descricao' precisa ser {', '.join(FORMATOS)}")
+    if erros:
+        raise ValueError(f"Modelo {nome}: {'; '.join(erros)}.")
+    return m
+
+
+def _ler_modelo(nome):
     pronto = files("triagem").joinpath("modelos", f"{nome}.yaml")
     if re.fullmatch(r"\w+", nome) and pronto.is_file():
         return yaml.safe_load(pronto.read_text(encoding="utf-8"))
@@ -50,19 +74,21 @@ def _preencher(valor, dados):
 
 def exportar(relatorio, modelo, variaveis, todos=False):
     """Devolve (itens, quantos ficaram de fora por não terem mudado)."""
+    if not isinstance(relatorio, dict) or "chamados" not in relatorio:
+        raise ValueError("Este arquivo não é um resultado da triagem. Use o JSON que ela grava na pasta saida.")
     if relatorio.get("formato") != "2.0":
         raise ValueError("Este arquivo está em um formato antigo. Rode a triagem de novo antes de exportar.")
     variaveis = {**(modelo.get("variaveis") or {}), **variaveis}
     itens, parados = [], 0
     for c in relatorio["chamados"]:
-        acao = "criar" if todos and c["situacao"] == "sem_mudanca" else c["acao"]
+        acao = "criar" if todos and c["situacao"] == "sem_mudanca" and c["acao"] == "nenhuma" else c["acao"]
         if acao == "nenhuma":
             parados += c["situacao"] == "sem_mudanca"
             continue
         dados = {**variaveis, **{k: v for k, v in c.items() if isinstance(v, (str, list))},
                  "descricao": FORMATOS[modelo.get("descricao", "texto")](c["descricao"]),
                  **modelo["prioridades"][c["prioridade"]]}
-        item = {"chave": c["chave"], "acao": acao, "buscar_antes": _preencher(modelo["buscar"], dados)}
+        item = {"chave": c["chave"], "acao": acao, "estado": impressao(c)[:12], "buscar_antes": _preencher(modelo["buscar"], dados)}
         if acao in ("criar", "atualizar"):
             corpo = _preencher(modelo["campos"], dados)
             for campo, limite in (modelo.get("limites") or {}).items():

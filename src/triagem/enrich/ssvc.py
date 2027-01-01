@@ -39,7 +39,8 @@ def buscar(cves, http, cache, limite=300):
         respostas = list(grupo.map(um, consultar))
     falhas = sum(f for *_, f in respostas)
     dados.update({c: d for c, d, f in respostas if not f})
-    cache.gravar("ssvc", {**salvo, **dados})
+    if dados.keys() - salvo.keys():
+        cache.somar("ssvc", dados)
     uteis = {c: d for c, d in dados.items() if d}
     if consultar and falhas == len(consultar) and not uteis:
         return Resultado(situacao="indisponivel", aviso="SSVC indisponível.")

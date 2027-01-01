@@ -1,7 +1,20 @@
 """Junta as etapas: classificar, enriquecer, agrupar e gerar os chamados."""
 from .grouping import agrupar, chave, normalizar
 from .priority import classificar, sinais, validar_regras
-from .tickets import FORMATO, comparar, montar
+from .tickets import FORMATO, comparar, montar, pendente
+
+
+GRAVIDADES = {"Critical": "crítica", "High": "alta", "Medium": "média", "Low": "baixa", "": "desconhecida"}
+
+
+def _fora_das_regras(achados, explicados):
+    """Conta por gravidade os CVEs avaliados que não entraram em nenhuma regra nem em outro aviso."""
+    ordem, pior = list(GRAVIDADES), {}
+    for a in achados:
+        if a["cve"] not in explicados:
+            s = a["severidade"] if a["severidade"] in GRAVIDADES else ""
+            pior[a["cve"]] = min(pior.get(a["cve"], ""), s, key=ordem.index)
+    return {GRAVIDADES[s]: n for s in ordem if (n := sum(v == s for v in pior.values()))}
 
 
 def executar(linhas, avisos_coleta, ativos, avisos_ativos, buscar, cfg, anteriores, agora,
@@ -33,6 +46,7 @@ def executar(linhas, avisos_coleta, ativos, avisos_ativos, buscar, cfg, anterior
             baixos.add(a["cve"])
 
     relevantes = sorted({i["cve"] for i in itens})
+    fora = _fora_das_regras(achados, {*relevantes, *pendentes, *ruido, *incertos, *baixos})
     ssvc, opencti = buscar("ssvc", relevantes), buscar("opencti", relevantes)
     contexto = {"epss": epss.dados, "ssvc": ssvc.dados, "opencti": opencti.dados, "origem": origem}
     hoje = agora.date()
@@ -40,6 +54,7 @@ def executar(linhas, avisos_coleta, ativos, avisos_ativos, buscar, cfg, anterior
     ativos_ok = None not in (ativos["exposto"], ativos["caminhos"])
     chamados = comparar(chamados, anteriores, {chave(a) for a in achados}, not avisos_coleta,
                         kev.situacao == epss.situacao == "ok" and ativos_ok, regra_cfg["prazos_dias"], hoje, varridas)
+    atrasados = sum(pendente(t) for t in anteriores)
     fontes = {"kev": kev, "epss": epss, "ssvc": ssvc, "opencti": opencti}
     abertos = [c for c in chamados if c["situacao"] not in ("resolvido", "despriorizado")]
     return {
@@ -55,8 +70,13 @@ def executar(linhas, avisos_coleta, ativos, avisos_ativos, buscar, cfg, anterior
                    *([f"{len(incertos)} CVE(s) com detecção de baixa confiança, fora do KEV e com EPSS baixo ou sem nota foram ignorados."]
                      if incertos else []),
                    *([f"{len(baixos)} CVE(s) com EPSS alto, mas de gravidade baixa e fora do KEV, não viraram chamado."]
-                     if baixos else []), *[r.aviso for r in fontes.values() if r.aviso]],
+                     if baixos else []),
+                   *([f"{sum(fora.values())} CVE(s) foram avaliados e não entraram em nenhuma regra de prioridade: "
+                      + ", ".join(f"{n} de gravidade {g}" for g, n in fora.items()) + "."] if fora else []),
+                   *([f"{atrasados} chamado(s) da triagem anterior não foram confirmados como enviados; a ação continua pendente."]
+                     if atrasados else []), *[r.aviso for r in fontes.values() if r.aviso]],
         "resumo": {"achados": len(achados), "chamados": len(abertos),
-                   **{p: sum(c["prioridade"] == p for c in abertos) for p in ("P0", "P1", "P2")}},
+                   **{p: sum(c["prioridade"] == p for c in abertos) for p in ("P0", "P1", "P2")},
+                   "fora_das_regras": fora},
         "avaliacao_pendente": sorted(pendentes),
         "chamados": chamados}

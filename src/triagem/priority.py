@@ -7,6 +7,7 @@ TEXTO = {
     "caminho_critico": "há máquina crítica ou com caminho até uma (aproximado)",
     "exploit_publico": "há exploit público, segundo a fonte da coleta",
     "severidade_critica": "severidade crítica, segundo a fonte da coleta",
+    "severidade_alta": "severidade alta, segundo a fonte da coleta",
 }
 SINAIS = {*TEXTO, "epss_alto", "severidade_relevante"}
 
@@ -32,6 +33,7 @@ def sinais(achado, kev, epss, ativos, epss_minimo):
         "caminho_critico": None if caminhos is None else maquina in caminhos,
         "exploit_publico": achado["exploit"],
         "severidade_critica": achado["severidade"] == "Critical",
+        "severidade_alta": achado["severidade"] == "High",
         "severidade_relevante": _relevante(achado),
     }
 
